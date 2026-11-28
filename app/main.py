@@ -592,7 +592,7 @@ def academic_statement(student_id: int, as_of: datetime | None = None,
     # Merge exact duplicate semester markers and flag conflicting semester records.
     semester_groups = {}
     for e in events:
-        if e["event_type"] in ("semester_registration", "course_result") and e["academic_year"] and e["semester"]:
+        if e["event_type"] == "semester_registration" and e["academic_year"] and e["semester"]:
             k = (e["event_type"], e["academic_year"], e["semester"])
             semester_groups.setdefault(k, []).append(e)
     duplicate_ids, conflicts = set(), []
