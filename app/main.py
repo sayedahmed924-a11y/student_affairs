@@ -672,7 +672,7 @@ def academic_statement(student_id: int, as_of: datetime | None = None,
     return {
         "student": student_dict(student), "as_of": cutoff,
         "department_name": dept.name if dept else None,
-        "narrative": "\\n\\n".join(paragraphs),
+        "narrative": "\n\n".join(paragraphs),
         "events": events, "missing_data": missing, "conflicts": conflicts,
         "deduplicated_event_ids": sorted(duplicate_ids),
         "data_quality": "needs_review" if missing or conflicts else "complete"
