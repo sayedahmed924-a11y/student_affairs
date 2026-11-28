@@ -1034,10 +1034,11 @@ def daily_work_report(date_from: date | None = None, date_to: date | None = None
 @app.get("/api/daily-work/export.xlsx")
 def export_daily_work(date_from: date | None = None, date_to: date | None = None,
                       q: str | None = Query(default=None, max_length=120),
+                      category: str | None = Query(default=None, max_length=30),
                       db: Session = Depends(get_db), user: User = Depends(require_admin)):
     from openpyxl import Workbook
     start_dt, end_dt, start, end = _work_period(date_from, date_to)
-    rows = _work_rows(db, start_dt, end_dt, q.strip() if q and q.strip() else None)
+    rows = _work_rows(db, start_dt, end_dt, q.strip() if q and q.strip() else None, category)
     wb = Workbook()
     ws = wb.active
     ws.title = "سجل الأعمال"
