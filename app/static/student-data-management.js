@@ -121,10 +121,11 @@
 
   $("sdmAcademic").onclick=async()=>{
     try{
-      const [events,statement]=await Promise.all([
+      const [events,statement,me]=await Promise.all([
         api("/api/students/"+currentStudent.id+"/academic-events"),
-        api("/api/students/"+currentStudent.id+"/academic-statement")
+        api("/api/students/"+currentStudent.id+"/academic-statement"),api("/api/me")
       ]);
+      const canReview=me.role==="super_admin";
       const types={enrollment:"قيد",annual_result:"نتيجة سنوية",department_transfer:"توزيع على قسم",semester_registration:"تسجيل فصل",course_result:"نتيجة مادة",warning:"إنذار",excuse:"عذر",suspension:"إيقاف قيد",status_change:"تغيير حالة",graduation:"تخرج",other:"واقعة أخرى"};
       $("sdmAcademicPanel").innerHTML=`
         <h2>السجل الأكاديمي الكامل</h2>
@@ -152,8 +153,19 @@
           <div class="field" style="align-self:end"><button>حفظ الواقعة في السجل التاريخي</button></div>
         </form>
         <h3>الوقائع المسجلة</h3>
-        <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>العام/الفصل</th><th>النوع</th><th>العنوان</th><th>النتيجة</th><th>الدرجة</th><th>الساعات</th><th>الاعتماد</th><th>المصدر</th></tr></thead><tbody>${events.map(x=>'<tr><td>'+escapeHtml(x.event_date||"—")+'</td><td>'+escapeHtml(x.academic_year)+' / '+escapeHtml(x.semester)+'</td><td>'+escapeHtml(types[x.event_type]||x.event_type)+'</td><td>'+escapeHtml(x.title)+'</td><td>'+escapeHtml(x.details.result??"—")+'</td><td>'+escapeHtml(x.details.grade??"—")+'</td><td>'+escapeHtml(x.details.credit_hours??"—")+'</td><td>'+escapeHtml(x.approval_status)+'</td><td>'+escapeHtml(x.source_reference||x.source_file||"—")+'</td></tr>').join("")||'<tr><td colspan="9">لا توجد وقائع أكاديمية مسجلة</td></tr>'}</tbody></table></div>`;
+        <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>العام/الفصل</th><th>النوع</th><th>العنوان</th><th>النتيجة</th><th>الدرجة</th><th>الساعات</th><th>الاعتماد</th><th>المصدر</th><th>المراجعة</th></tr></thead><tbody>${events.map(x=>'<tr><td>'+escapeHtml(x.event_date||"—")+'</td><td>'+escapeHtml(x.academic_year)+' / '+escapeHtml(x.semester)+'</td><td>'+escapeHtml(types[x.event_type]||x.event_type)+'</td><td>'+escapeHtml(x.title)+'</td><td>'+escapeHtml(x.details.result??"—")+'</td><td>'+escapeHtml(x.details.grade??"—")+'</td><td>'+escapeHtml(x.details.credit_hours??"—")+'</td><td>'+escapeHtml(x.approval_status)+'</td><td>'+escapeHtml(x.source_reference||x.source_file||"—")+'</td><td>'+(canReview && !["approved","rejected"].includes(x.approval_status)?'<button type="button" data-review="'+x.id+'">مراجعة واعتماد</button>':'—')+'</td></tr>').join("")||'<tr><td colspan="10">لا توجد وقائع أكاديمية مسجلة</td></tr>'}</tbody></table></div>`;
       $("sdmAcademicPanel").hidden=false;
+      $("sdmAcademicPanel").onclick=async ev=>{
+        const b=ev.target.closest("[data-review]");if(!b)return;
+        const decision=prompt("اكتب approved للاعتماد أو rejected للرفض:");
+        if(!["approved","rejected"].includes(decision))return;
+        const reason=prompt("سبب قرار المراجعة (إلزامي):");
+        if(!reason||reason.trim().length<5)return;
+        try{
+          const r=await api("/api/students/"+currentStudent.id+"/academic-events/"+b.dataset.review+"/review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({approval_status:decision,reason})});
+          msg(r.message);$("sdmAcademic").click();
+        }catch(x){msg(x.message,true);}
+      };
       $("sdmAcademicForm").onsubmit=async e=>{
         e.preventDefault();const f=e.target, v=Object.fromEntries(new FormData(f));
         const details={};["result","grade","credit_hours","earned_hours","gpa","level"].forEach(k=>{if(v[k]!=="")details[k]=["grade","credit_hours","earned_hours","gpa"].includes(k)?Number(v[k]):v[k];});
