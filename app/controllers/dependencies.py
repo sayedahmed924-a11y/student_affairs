@@ -1,5 +1,4 @@
 """Shared authentication and audit dependencies used by HTTP controllers."""
-import json
 from fastapi import Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
