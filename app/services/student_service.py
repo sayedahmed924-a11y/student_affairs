@@ -1,5 +1,4 @@
 """Student use cases and domain validation, independent of HTTP routing."""
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..models import Student, Department, User
@@ -12,6 +11,10 @@ class StudentServiceError(Exception):
         self.status_code = status_code
         self.detail = detail
         super().__init__(detail)
+
+def _ensure_department_scope(user: User, department_id: int | None):
+    if user.role == "registrar" and department_id != user.department_id:
+        raise StudentServiceError(403, "لا يمكنك الوصول إلا إلى سجلات قسمك")
 
 def validate_department(db: Session, stage: str, department_id: int | None):
     if stage == "preparatory" and department_id is not None:
@@ -32,6 +35,7 @@ def create_student(db: Session, data, user: User):
     number, name = data.university_number.strip(), data.full_name.strip()
     if not number or not name:
         raise StudentServiceError(422, "الرقم الجامعي والاسم مطلوبان")
+    _ensure_department_scope(user, data.department_id)
     validate_department(db, data.academic_stage, data.department_id)
     if repository.get_by_number(db, number):
         raise StudentServiceError(409, "الرقم الجامعي مسجل لطالب آخر")
@@ -47,21 +51,24 @@ def create_student(db: Session, data, user: User):
         raise StudentServiceError(409, "تعذر الحفظ: الرقم الجامعي مكرر")
     return student_dict(student)
 
-def get_student(db: Session, student_id: int):
+def get_student(db: Session, student_id: int, user: User):
     student = repository.get(db, student_id)
     if not student:
         raise StudentServiceError(404, "الطالب غير موجود")
+    _ensure_department_scope(user, student.department_id)
     return student_dict(student)
 
 def update_student(db: Session, student_id: int, data, user: User):
     student = repository.get(db, student_id)
     if not student:
         raise StudentServiceError(404, "الطالب غير موجود")
+    _ensure_department_scope(user, student.department_id)
     changes = data.model_dump(exclude_unset=True)
     if not changes:
         raise StudentServiceError(400, "لا توجد بيانات للتعديل")
-    validate_department(db, changes.get("academic_stage", student.academic_stage),
-                        changes.get("department_id", student.department_id))
+    target_department = changes.get("department_id", student.department_id)
+    _ensure_department_scope(user, target_department)
+    validate_department(db, changes.get("academic_stage", student.academic_stage), target_department)
     old = student_dict(student)
     for key, value in changes.items():
         setattr(student, key, value.strip() if isinstance(value, str) else value)
