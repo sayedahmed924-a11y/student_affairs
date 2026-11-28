@@ -1,4 +1,5 @@
 """HTTP controller for student management endpoints."""
+from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from ..database import get_db
@@ -17,6 +18,9 @@ class DepartmentAssignment(BaseModel):
     department_id: int = Field(ge=1)
     academic_year: str = Field(default="", max_length=20)
     notes: str | None = Field(default=None, max_length=500)
+    decision_number: str | None = Field(default=None, max_length=80)
+    decision_date: date | None = None
+    decision_text: str | None = Field(default=None, max_length=2000)
 
 def _run(operation, *args, **kwargs):
     try:
@@ -55,7 +59,7 @@ def update_student_endpoint(student_id: int, data: StudentUpdate,
 def assign_department_endpoint(student_id: int, data: DepartmentAssignment,
         db: Session = Depends(get_db), user: User = Depends(require_admin)):
     try:
-        return assign_preparatory_student(db, student_id, data.department_id, data.academic_year, data.notes, user)
+        return assign_preparatory_student(db, student_id, data.department_id, data.academic_year, data.notes, user, data.decision_number, data.decision_date, data.decision_text)
     except StudentServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
