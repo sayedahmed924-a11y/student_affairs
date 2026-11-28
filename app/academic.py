@@ -481,7 +481,7 @@ def distribution_cycle_dict(cycle: PreparatoryDistributionCycle):
     return {"id": cycle.id, "title": cycle.title, "academic_year": cycle.academic_year,
         "decision_number": cycle.decision_number, "decision_date": cycle.decision_date,
         "approving_authority": cycle.approving_authority, "decision_notes": cycle.decision_notes,
-        "status": cycle.status, "approved_at": cycle.approved_at, "created_at": cycle.created_at}
+        "status": cycle.status, "approved_at": cycle.approved_at, "approved_by": cycle.approved_by, "created_at": cycle.created_at}
 
 
 def distribution_entry_dict(entry: PreparatoryDistributionEntry, student: Student,
@@ -658,24 +658,41 @@ def export_distribution_rosters(cycle_id: int, department_id: int | None = None,
     rows = db.execute(stmt.order_by(Department.sort_order, Department.name,
         Student.full_name, Student.university_number)).all()
     workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "كشوف التوزيع"
-    sheet.sheet_view.rightToLeft = True
-    sheet.append(["م", "الرقم الجامعي", "اسم الطالب", "القسم", "المجموع", "النهاية العظمى", "النسبة"])
-    for index, (entry, student, department) in enumerate(rows, 1):
-        sheet.append([index, student.university_number, student.full_name, department.name,
-            entry.total_score, entry.max_score, round(entry.total_score / entry.max_score * 100, 2)])
-    for cell in sheet[1]:
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="123B5D")
-        cell.alignment = Alignment(horizontal="center")
-    for row in sheet.iter_rows(min_row=2):
-        for cell in row:
-            cell.alignment = Alignment(horizontal="right")
-    for i, width in enumerate([8, 20, 38, 24, 14, 16, 14], 1):
-        sheet.column_dimensions[get_column_letter(i)].width = width
-    sheet.freeze_panes = "A2"
-    sheet.auto_filter.ref = sheet.dimensions
+    workbook.remove(workbook.active)
+    grouped = {}
+    for entry, student, department in rows:
+        grouped.setdefault(department.id, {"department": department, "rows": []})["rows"].append((entry, student))
+    if not grouped:
+        sheet = workbook.create_sheet("لا يوجد توزيع")
+        sheet.sheet_view.rightToLeft = True
+        sheet.append(["لا توجد طلاب موزعون لهذا الاختيار"])
+    for group in grouped.values():
+        department = group["department"]
+        sheet = workbook.create_sheet(department.name[:31])
+        sheet.sheet_view.rightToLeft = True
+        sheet.append(["كشوف توزيع طلاب الفرقة الإعدادية"])
+        sheet.append(["العام الدراسي", cycle.academic_year, "رقم القرار", cycle.decision_number])
+        sheet.append(["تاريخ القرار", str(cycle.decision_date), "جهة الاعتماد", cycle.approving_authority])
+        sheet.append(["تاريخ الاعتماد", str(cycle.approved_at or ""), "القسم", department.name])
+        sheet.append([])
+        sheet.append(["م", "الرقم الجامعي", "اسم الطالب", "المجموع", "النهاية العظمى", "النسبة"])
+        for index, (entry, student) in enumerate(group["rows"], 1):
+            sheet.append([index, student.university_number, student.full_name,
+                entry.total_score, entry.max_score, round(entry.total_score / entry.max_score * 100, 2)])
+        for cell in sheet[6]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="123B5D")
+            cell.alignment = Alignment(horizontal="center")
+        for row in sheet.iter_rows(min_row=1, max_row=5):
+            for cell in row:
+                cell.alignment = Alignment(horizontal="right")
+        for row in sheet.iter_rows(min_row=7):
+            for cell in row:
+                cell.alignment = Alignment(horizontal="right")
+        for i, width in enumerate([8, 20, 38, 16, 18, 14], 1):
+            sheet.column_dimensions[get_column_letter(i)].width = width
+        sheet.freeze_panes = "A7"
+        sheet.auto_filter.ref = f"A6:F{sheet.max_row}"
     output = BytesIO()
     workbook.save(output)
     output.seek(0)
@@ -699,6 +716,12 @@ def approve_distribution_cycle(cycle_id: int, db: Session = Depends(get_db),
         PreparatoryDistributionEntry.cycle_id == cycle_id).with_for_update()).all()
     if not rows:
         raise HTTPException(status_code=422, detail="لا توجد سجلات طلاب لاعتمادها")
+    included_ids = {student.id for _entry, student in rows}
+    eligible_ids = set(db.scalars(select(Student.id).where(
+        Student.academic_stage == "preparatory", Student.student_status == "active")).all())
+    missing_count = len(eligible_ids - included_ids)
+    if missing_count:
+        raise HTTPException(status_code=422, detail=f"لم يتم إدراج {missing_count} طالب مقيد بالفرقة الإعدادية في عملية التوزيع")
     unassigned = [s.university_number for e, s in rows if e.assigned_department_id is None]
     if unassigned:
         raise HTTPException(status_code=422, detail=f"يوجد {len(unassigned)} طالب دون قسم موزع إليه")
