@@ -74,6 +74,9 @@ docker compose down
 جميع عمليات الطلاب تتطلب تسجيل الدخول، واستيراد Excel وإدارة الأقسام وسجل التدقيق متاحة لمدير النظام فقط.
 
 
+## بنية MVC
+تم بدء تنظيم التطبيق بنمط MVC: النماذج في `app/models.py`، والواجهات في `app/static` و`app/views`، والمتحكمات في `app/controllers`، وقواعد العمل في `app/services`، والوصول للبيانات في `app/repositories`. تفاصيل خطة الترحيل في `docs/MVC_ARCHITECTURE.md`.
+
 ## واجهة Web Application
 المشروع الآن يحتوي على واجهة ويب عربية متجاوبة داخل `app/static/index.html`، ويقدمها FastAPI مباشرة عند فتح المسار الرئيسي:
 `http://SERVER-IP:8000/`
