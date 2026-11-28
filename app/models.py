@@ -113,3 +113,40 @@ class IssuedDocument(Base):
     snapshot_json: Mapped[str] = mapped_column(Text)
     issued_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     issued_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class StudentProfile(Base):
+    __tablename__ = "student_profiles"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), unique=True, index=True)
+    nationality: Mapped[str] = mapped_column(String(100), default="")
+    national_id: Mapped[str] = mapped_column(String(40), default="")
+    address: Mapped[str] = mapped_column(Text, default="")
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    email: Mapped[str] = mapped_column(String(180), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class StudentFinancialRecord(Base):
+    __tablename__ = "student_financial_records"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), index=True)
+    record_type: Mapped[str] = mapped_column(String(40), index=True)
+    amount: Mapped[str] = mapped_column(String(40), default="0")
+    academic_year: Mapped[str] = mapped_column(String(20), default="")
+    reference_number: Mapped[str] = mapped_column(String(100), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    attachment_name: Mapped[str] = mapped_column(String(240), default="")
+    status: Mapped[str] = mapped_column(String(30), default="recorded")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class StudentArchive(Base):
+    __tablename__ = "student_archives"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), unique=True, index=True)
+    archived: Mapped[bool] = mapped_column(Boolean, default=True)
+    reason: Mapped[str] = mapped_column(Text)
+    archived_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    archived_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
