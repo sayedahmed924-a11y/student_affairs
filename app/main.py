@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select, or_, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from .config import settings
 from .database import Base, engine, get_db, SessionLocal
@@ -734,6 +735,7 @@ class DocumentDraftCreate(BaseModel):
     document_type: Literal["internal_memo", "academic_statement", "decision", "other"] = "other"
     title: str = Field(min_length=3, max_length=240)
     student_id: int | None = None
+    student_university_number: str | None = Field(default=None, max_length=50)
     body: str = Field(min_length=1, max_length=20000)
 
 class DocumentAction(BaseModel):
@@ -775,10 +777,19 @@ def list_document_requests(status: str | None = None, q: str | None = Query(defa
 @app.post("/api/documents", status_code=201)
 def create_document_request(data: DocumentDraftCreate, db: Session = Depends(get_db),
                             user: User = Depends(require_registrar)):
-    if data.student_id and not db.get(Student, data.student_id):
+    student_id = data.student_id
+    if data.student_university_number:
+        student = db.scalar(select(Student).where(
+            Student.university_number == data.student_university_number.strip()))
+        if not student:
+            raise HTTPException(status_code=404, detail="الرقم الجامعي غير مسجل")
+        if student_id and student_id != student.id:
+            raise HTTPException(status_code=422, detail="بيانات الطالب غير متطابقة")
+        student_id = student.id
+    if student_id and not db.get(Student, student_id):
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
     item = DocumentRequest(document_type=data.document_type, title=data.title.strip(),
-                           student_id=data.student_id, body=data.body.strip(),
+                           student_id=student_id, body=data.body.strip(),
                            status="draft", created_by=user.id)
     db.add(item)
     db.flush()
@@ -832,20 +843,20 @@ def reject_document_request(request_id: int, data: DocumentAction,
 @app.post("/api/documents/{request_id}/issue")
 def issue_document_request(request_id: int, db: Session = Depends(get_db),
                            user: User = Depends(require_admin)):
-    item = db.get(DocumentRequest, request_id)
+    item = db.scalar(select(DocumentRequest).where(
+        DocumentRequest.id == request_id).with_for_update())
     if not item: raise HTTPException(status_code=404, detail="طلب المستند غير موجود")
     if item.status != "approved": raise HTTPException(status_code=409, detail="يجب اعتماد الطلب قبل الإصدار")
     if item.created_by == user.id: raise HTTPException(status_code=403, detail="يجب أن يصدر المستند مستخدم غير منشئ الطلب")
     if db.scalar(select(IssuedDocument).where(IssuedDocument.request_id == item.id)):
         raise HTTPException(status_code=409, detail="سبق إصدار هذا الطلب")
     year = datetime.utcnow().year
+    db.execute(pg_insert(DocumentSequence).values(
+        document_type=item.document_type, sequence_year=year, next_value=1
+    ).on_conflict_do_nothing(index_elements=["document_type", "sequence_year"]))
     sequence = db.scalar(select(DocumentSequence).where(
         DocumentSequence.document_type == item.document_type,
         DocumentSequence.sequence_year == year).with_for_update())
-    if sequence is None:
-        sequence = DocumentSequence(document_type=item.document_type, sequence_year=year, next_value=1)
-        db.add(sequence)
-        db.flush()
     number = sequence.next_value
     sequence.next_value += 1
     student = db.get(Student, item.student_id) if item.student_id else None
