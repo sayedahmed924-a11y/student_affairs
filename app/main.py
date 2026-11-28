@@ -18,6 +18,8 @@ from .security import hash_password, verify_password, create_access_token
 from .controllers.dependencies import current_user, require_admin, require_registrar, audit, student_dict
 from .controllers.students_controller import router as students_router
 from .controllers.departments_controller import router as departments_router
+from .controllers.users_controller import router as users_router
+from .controllers.audit_controller import router as audit_router
 
 DEPARTMENTS = [
     ("مدني", "CIV"), ("طبية", "MED"), ("حاسبات", "CMP"),
@@ -60,82 +62,6 @@ def login(username: str = Form(...), password: str = Form(...), db: Session = De
 @app.get("/api/me")
 def me(user: User = Depends(current_user)):
     return {"username": user.username, "display_name": user.display_name, "role": user.role}
-
-@app.get("/api/audit")
-def list_audit(limit: int = Query(default=50, ge=1, le=200),
-               db: Session = Depends(get_db), user: User = Depends(require_admin)):
-    rows = db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)).all()
-    return [{"id": x.id, "user_id": x.user_id, "action": x.action,
-             "entity_type": x.entity_type, "entity_id": x.entity_id,
-             "old_value": x.old_value, "new_value": x.new_value,
-             "reason": x.reason, "created_at": x.created_at} for x in rows]
-
-
-
-class UserCreate(BaseModel):
-    username: str = Field(min_length=3, max_length=80, pattern=r"^[A-Za-z0-9_.-]+$")
-    display_name: str = Field(min_length=2, max_length=160)
-    password: str = Field(min_length=10, max_length=128)
-    role: Literal["super_admin", "registrar", "viewer"] = "viewer"
-
-class UserUpdate(BaseModel):
-    display_name: str | None = Field(default=None, min_length=2, max_length=160)
-    password: str | None = Field(default=None, min_length=10, max_length=128)
-    role: Literal["super_admin", "registrar", "viewer"] | None = None
-    is_active: bool | None = None
-
-@app.get("/api/users")
-def list_users(db: Session = Depends(get_db), user: User = Depends(require_admin)):
-    rows = db.scalars(select(User).order_by(User.id)).all()
-    return [{"id": x.id, "username": x.username, "display_name": x.display_name,
-             "role": x.role, "is_active": x.is_active, "created_at": x.created_at} for x in rows]
-
-@app.post("/api/users", status_code=201)
-def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = Depends(require_admin)):
-    username = data.username.strip()
-    if db.scalar(select(User).where(User.username == username)):
-        raise HTTPException(status_code=409, detail="اسم المستخدم مستخدم بالفعل")
-    account = User(username=username, display_name=data.display_name.strip(),
-                   password_hash=hash_password(data.password), role=data.role, is_active=True)
-    db.add(account)
-    try:
-        db.flush()
-        audit(db, user, "create", "user", account.id,
-              new_value={"username": account.username, "display_name": account.display_name, "role": account.role})
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="اسم المستخدم مستخدم بالفعل")
-    return {"id": account.id, "username": account.username, "display_name": account.display_name,
-            "role": account.role, "is_active": account.is_active}
-
-@app.patch("/api/users/{user_id}")
-def update_user(user_id: int, data: UserUpdate, db: Session = Depends(get_db), user: User = Depends(require_admin)):
-    account = db.get(User, user_id)
-    if not account:
-        raise HTTPException(status_code=404, detail="الحساب غير موجود")
-    changes = data.model_dump(exclude_unset=True)
-    if not changes:
-        raise HTTPException(status_code=400, detail="لا توجد تغييرات")
-    new_role = changes.get("role", account.role)
-    new_active = changes.get("is_active", account.is_active)
-    if account.id == user.id and new_active is False:
-        raise HTTPException(status_code=400, detail="لا يمكنك إيقاف حسابك الحالي")
-    if account.role == "super_admin" and (new_role != "super_admin" or new_active is False):
-        active_admins = db.scalar(select(func.count(User.id)).where(User.role == "super_admin", User.is_active.is_(True))) or 0
-        if active_admins <= 1:
-            raise HTTPException(status_code=409, detail="لا يمكن إيقاف أو تخفيض صلاحية آخر مدير نظام")
-    old = {"display_name": account.display_name, "role": account.role, "is_active": account.is_active}
-    password = changes.pop("password", None)
-    if password:
-        account.password_hash = hash_password(password)
-    for key, value in changes.items():
-        setattr(account, key, value.strip() if isinstance(value, str) else value)
-    new = {"display_name": account.display_name, "role": account.role, "is_active": account.is_active}
-    audit(db, user, "update", "user", account.id, old, new,
-          reason="تغيير كلمة المرور" if password else None)
-    db.commit()
-    return {"id": account.id, "username": account.username, **new}
 
 class ImportStudent(BaseModel):
     university_number: str
@@ -262,3 +188,5 @@ from .controllers.pages import router as pages_router
 app.include_router(pages_router)
 app.include_router(students_router)
 app.include_router(departments_router)
+app.include_router(users_router)
+app.include_router(audit_router)
