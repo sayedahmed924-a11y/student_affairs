@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: studentaffairs-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: studentaffairs
+      POSTGRES_USER: studentaffairs
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-ChangeThisDbPassword}
+      TZ: Africa/Cairo
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - studentaffairs_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studentaffairs -d studentaffairs"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+volumes:
+  studentaffairs_pgdata:
