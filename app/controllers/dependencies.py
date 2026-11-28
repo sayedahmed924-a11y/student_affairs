@@ -7,7 +7,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from ..config import settings
 from ..database import get_db
-from ..models import User, Student, AuditLog
+from ..models import User
+from ..services.audit_writer import audit
+from ..services.student_mapper import student_dict
 from ..security import ALGORITHM
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/login")
