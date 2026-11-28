@@ -507,6 +507,7 @@ class AcademicEventCreate(BaseModel):
     decision_number: str = Field(default="", max_length=100)
     decision_date: datetime | None = None
     approval_status: Literal["approved", "pending", "rejected", "unverified"] = "unverified"
+    reason: str = Field(default="", max_length=2000)
 
 def _event_payload(e: AcademicEvent):
     try:
@@ -543,6 +544,12 @@ def add_academic_event(student_id: int, data: AcademicEventCreate,
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
     if data.event_type in ("excuse", "suspension", "warning", "department_transfer") and data.approval_status == "approved" and not (data.decision_number or data.source_reference):
         raise HTTPException(status_code=422, detail="القرار المعتمد يحتاج رقم قرار أو مرجع مستند")
+    if data.event_type in ("annual_result", "course_result") and len(data.reason.strip()) < 5:
+        raise HTTPException(status_code=422, detail="تسجيل أو تصحيح النتائج يحتاج سببًا موثقًا")
+    if data.event_type in ("annual_result", "course_result") and not (data.source_reference.strip() or data.source_file.strip()):
+        raise HTTPException(status_code=422, detail="النتائج تحتاج مرجع كشف أو مستند مصدر")
+    if data.event_type in ("annual_result", "course_result") and data.approval_status == "approved" and not data.decision_number.strip():
+        raise HTTPException(status_code=422, detail="لا تعتمد نتيجة رسميًا دون رقم قرار أو محضر اعتماد")
     key = _event_dedup_key(student_id, data)
     existing = db.scalar(select(AcademicEvent).where(
         AcademicEvent.student_id == student_id, AcademicEvent.dedup_key == key))
@@ -561,7 +568,7 @@ def add_academic_event(student_id: int, data: AcademicEventCreate,
     try:
         db.flush()
         audit(db, user, "create", "academic_event", event.id,
-              new_value=_event_payload(event), reason="إضافة واقعة إلى السجل الأكاديمي التاريخي")
+              new_value=_event_payload(event), reason=data.reason.strip() or "إضافة واقعة إلى السجل الأكاديمي التاريخي")
         db.commit()
         db.refresh(event)
     except IntegrityError:
