@@ -15,8 +15,8 @@ class ImportServiceError(Exception):
 ALIASES = {
     "university_number": {"university_number", "student_number", "الرقم الجامعي", "رقم الطالب", "الكود"},
     "full_name": {"full_name", "name", "اسم الطالب", "الاسم"},
-    "academic_stage": {"academic_stage", "stage", "المرحلة", "الفرقة"},
-    "department_code": {"department_code", "department", "القسم", "رمز القسم"},
+    "academic_stage": {"academic_stage", "stage", "المرحلة", "الفرقة", "الفرقة الإعدادية", "المرحلة الدراسية"},
+    "department_code": {"department_code", "department", "القسم", "القسم العلمي", "رمز القسم"},
     "academic_year": {"academic_year", "year", "العام الدراسي", "العام"},
     "student_status": {"student_status", "status", "الحالة"},
 }
@@ -52,6 +52,8 @@ def preview_student_import(filename: str | None, raw: bytes):
             "academic_stage": cell("academic_stage", "preparatory") or "preparatory",
             "department_code": cell("department_code") or None, "academic_year": cell("academic_year"),
             "student_status": cell("student_status", "active") or "active"}
+        stage_aliases = {"إعدادي": "preparatory", "اعدادي": "preparatory", "الفرقة الإعدادية": "preparatory", "الفرقة الاعدادية": "preparatory", "عام": "preparatory", "مشترك": "preparatory", "قسم": "department", "قسم علمي": "department"}
+        item["academic_stage"] = stage_aliases.get(item["academic_stage"].strip(), item["academic_stage"].strip().lower())
         row_errors = []
         if not item["university_number"]: row_errors.append("الرقم الجامعي فارغ")
         if not item["full_name"]: row_errors.append("اسم الطالب فارغ")
