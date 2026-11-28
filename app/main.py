@@ -12,6 +12,7 @@ from .controllers.departments_controller import router as departments_router
 from .controllers.users_controller import router as users_router
 from .controllers.audit_controller import router as audit_router
 from .controllers.import_controller import router as import_router
+from .controllers.reports_controller import router as reports_router
 
 DEPARTMENTS = [
     ("مدني", "CIV"), ("طبية", "MED"), ("حاسبات", "CMP"),
@@ -46,3 +47,4 @@ app.include_router(departments_router)
 app.include_router(users_router)
 app.include_router(audit_router)
 app.include_router(import_router)
+app.include_router(reports_router)
