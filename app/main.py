@@ -1465,7 +1465,7 @@ def download_student_document(student_id: int, document_id: int,
 
 
 
-@app.get("/api/students/duplicate-check")
+@app.get("/api/student-duplicates/check")
 def check_student_duplicates(university_number: str | None = None,
                              full_name: str | None = None,
                              national_id: str | None = None,
