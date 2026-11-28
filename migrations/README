@@ -1,0 +1,14 @@
+# Database migrations
+
+The application uses Alembic for versioned schema changes. Keep migrations additive and review them before production rollout.
+
+```bash
+# Configure DATABASE_URL, SECRET_KEY and ADMIN_PASSWORD in .env
+alembic upgrade head
+alembic current
+alembic history
+```
+
+The first migration adds nullable `users.department_id` for existing installations. It checks the current schema so it is safe whether the column was already created on a fresh database or not. Existing users remain unassigned; the administrator should assign a department to each registrar before enabling their account.
+
+For a new deployment, provision the database, run `alembic upgrade head`, then start the app. Back up the database before applying migrations to existing data.
