@@ -724,3 +724,172 @@ def import_academic_events(batch: AcademicEventImportBatch,
     return {"student_id": student.id, "inserted": len(created), "duplicates_skipped": duplicates,
             "event_ids": created, "message": "اكتمل الاستيراد مع الاحتفاظ بمصدر كل صف"}
 
+
+
+# مركز إصدار المستندات والقرارات
+class DocumentDraftCreate(BaseModel):
+    document_type: Literal["internal_memo", "academic_statement", "decision", "other"] = "other"
+    title: str = Field(min_length=3, max_length=240)
+    student_id: int | None = None
+    body: str = Field(min_length=1, max_length=20000)
+
+class DocumentAction(BaseModel):
+    comment: str = Field(default="", max_length=2000)
+
+def _document_payload(db: Session, item: DocumentRequest):
+    student = db.get(Student, item.student_id) if item.student_id else None
+    issued = db.scalar(select(IssuedDocument).where(IssuedDocument.request_id == item.id))
+    return {
+        "id": item.id, "document_type": item.document_type, "title": item.title,
+        "student_id": item.student_id, "student_name": student.full_name if student else None,
+        "university_number": student.university_number if student else None,
+        "body": item.body, "status": item.status, "created_by": item.created_by,
+        "created_at": item.created_at, "submitted_at": item.submitted_at,
+        "issued": ({"id": issued.id, "serial_number": issued.serial_number,
+                    "issued_at": issued.issued_at, "issued_by": issued.issued_by} if issued else None)
+    }
+
+@app.get("/api/documents")
+def list_document_requests(status: str | None = None, q: str | None = Query(default=None, max_length=120),
+                           db: Session = Depends(get_db), user: User = Depends(current_user)):
+    stmt = select(DocumentRequest).order_by(DocumentRequest.id.desc())
+    if status:
+        stmt = stmt.where(DocumentRequest.status == status)
+    rows = db.scalars(stmt.limit(300)).all()
+    payload = [_document_payload(db, x) for x in rows]
+    if q:
+        term = q.strip().casefold()
+        payload = [x for x in payload if term in x["title"].casefold()
+                   or term in (x["student_name"] or "").casefold()
+                   or term in (x["university_number"] or "").casefold()
+                   or (x["issued"] and term in x["issued"]["serial_number"].casefold())]
+    return payload
+
+@app.post("/api/documents", status_code=201)
+def create_document_request(data: DocumentDraftCreate, db: Session = Depends(get_db),
+                            user: User = Depends(require_registrar)):
+    if data.student_id and not db.get(Student, data.student_id):
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    item = DocumentRequest(document_type=data.document_type, title=data.title.strip(),
+                           student_id=data.student_id, body=data.body.strip(),
+                           status="draft", created_by=user.id)
+    db.add(item)
+    db.flush()
+    audit(db, user, "create", "document_request", item.id,
+          new_value={"type": item.document_type, "title": item.title, "student_id": item.student_id})
+    db.commit()
+    db.refresh(item)
+    return _document_payload(db, item)
+
+@app.post("/api/documents/{request_id}/submit")
+def submit_document_request(request_id: int, data: DocumentAction,
+                            db: Session = Depends(get_db), user: User = Depends(require_registrar)):
+    item = db.get(DocumentRequest, request_id)
+    if not item: raise HTTPException(status_code=404, detail="طلب المستند غير موجود")
+    if item.created_by != user.id and user.role != "super_admin":
+        raise HTTPException(status_code=403, detail="لا يمكن إرسال طلب أنشأه مستخدم آخر")
+    if item.status != "draft": raise HTTPException(status_code=409, detail="لا يمكن إرسال الطلب بهذه الحالة")
+    item.status = "under_review"
+    item.submitted_at = datetime.utcnow()
+    db.add(DocumentApproval(request_id=item.id, action="submitted", actor_id=user.id, comment=data.comment))
+    audit(db, user, "submit", "document_request", item.id, new_value={"status": item.status})
+    db.commit()
+    return _document_payload(db, item)
+
+@app.post("/api/documents/{request_id}/approve")
+def approve_document_request(request_id: int, data: DocumentAction,
+                             db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    item = db.get(DocumentRequest, request_id)
+    if not item: raise HTTPException(status_code=404, detail="طلب المستند غير موجود")
+    if item.status != "under_review": raise HTTPException(status_code=409, detail="الطلب ليس قيد المراجعة")
+    if item.created_by == user.id:
+        raise HTTPException(status_code=403, detail="لا يجوز اعتماد مستند أنشأته بنفسك")
+    item.status = "approved"
+    db.add(DocumentApproval(request_id=item.id, action="approved", actor_id=user.id, comment=data.comment))
+    audit(db, user, "approve", "document_request", item.id, new_value={"status": item.status}, reason=data.comment)
+    db.commit()
+    return _document_payload(db, item)
+
+@app.post("/api/documents/{request_id}/reject")
+def reject_document_request(request_id: int, data: DocumentAction,
+                            db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    item = db.get(DocumentRequest, request_id)
+    if not item: raise HTTPException(status_code=404, detail="طلب المستند غير موجود")
+    if item.status != "under_review": raise HTTPException(status_code=409, detail="الطلب ليس قيد المراجعة")
+    item.status = "rejected"
+    db.add(DocumentApproval(request_id=item.id, action="rejected", actor_id=user.id, comment=data.comment))
+    audit(db, user, "reject", "document_request", item.id, new_value={"status": item.status}, reason=data.comment)
+    db.commit()
+    return _document_payload(db, item)
+
+@app.post("/api/documents/{request_id}/issue")
+def issue_document_request(request_id: int, db: Session = Depends(get_db),
+                           user: User = Depends(require_admin)):
+    item = db.get(DocumentRequest, request_id)
+    if not item: raise HTTPException(status_code=404, detail="طلب المستند غير موجود")
+    if item.status != "approved": raise HTTPException(status_code=409, detail="يجب اعتماد الطلب قبل الإصدار")
+    if item.created_by == user.id: raise HTTPException(status_code=403, detail="يجب أن يصدر المستند مستخدم غير منشئ الطلب")
+    if db.scalar(select(IssuedDocument).where(IssuedDocument.request_id == item.id)):
+        raise HTTPException(status_code=409, detail="سبق إصدار هذا الطلب")
+    year = datetime.utcnow().year
+    sequence = db.scalar(select(DocumentSequence).where(
+        DocumentSequence.document_type == item.document_type,
+        DocumentSequence.sequence_year == year).with_for_update())
+    if sequence is None:
+        sequence = DocumentSequence(document_type=item.document_type, sequence_year=year, next_value=1)
+        db.add(sequence)
+        db.flush()
+    number = sequence.next_value
+    sequence.next_value += 1
+    student = db.get(Student, item.student_id) if item.student_id else None
+    snapshot = {
+        "title": item.title, "document_type": item.document_type, "body": item.body,
+        "student": ({"id": student.id, "full_name": student.full_name,
+                     "university_number": student.university_number,
+                     "academic_stage": student.academic_stage,
+                     "academic_year": student.academic_year} if student else None),
+        "created_by": item.created_by, "approved_by": user.id,
+        "issued_at": datetime.utcnow().isoformat(), "template_version": "internal-v1"
+    }
+    serial = f"{item.document_type.upper()}-{year}-{number:06d}"
+    issued = IssuedDocument(request_id=item.id, serial_number=serial,
+                            document_type=item.document_type, title=item.title,
+                            student_id=item.student_id,
+                            snapshot_json=json.dumps(snapshot, ensure_ascii=False),
+                            issued_by=user.id)
+    db.add(issued)
+    item.status = "issued"
+    db.add(DocumentApproval(request_id=item.id, action="issued", actor_id=user.id, comment=""))
+    audit(db, user, "issue", "issued_document", serial, new_value=snapshot,
+          reason="إصدار نسخة ثابتة من بيانات المستند")
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="حدث تعارض في الترقيم؛ أعد المحاولة")
+    db.refresh(issued)
+    return {"id": issued.id, "serial_number": issued.serial_number, "issued_at": issued.issued_at}
+
+@app.get("/api/issued-documents/{issued_id}/print", response_class=HTMLResponse)
+def print_issued_document(issued_id: int, db: Session = Depends(get_db),
+                          user: User = Depends(current_user)):
+    issued = db.get(IssuedDocument, issued_id)
+    if not issued: raise HTTPException(status_code=404, detail="المستند الصادر غير موجود")
+    snap = json.loads(issued.snapshot_json)
+    student = snap.get("student") or {}
+    def safe(value):
+        return (str(value or "").replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace('"', "&quot;"))
+    body = "<br>".join(safe(line) for line in snap["body"].splitlines())
+    student_html = (f"<p>اسم الطالب: {safe(student.get('full_name'))} — الرقم الجامعي: "
+                    f"{safe(student.get('university_number'))}</p>" if student else "")
+    return f"""<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+    <title>{safe(issued.title)}</title><style>body{{font-family:Tahoma,Arial;max-width:850px;margin:40px auto;line-height:2;color:#172b3d}}
+    header{{text-align:center;border-bottom:2px solid #234;padding-bottom:18px}}.meta{{margin:24px 0}}
+    .body{{white-space:normal;min-height:220px;border:1px solid #ddd;padding:24px}}
+    footer{{margin-top:55px;display:flex;justify-content:space-between}}@media print{{button{{display:none}}body{{margin:15mm}}}}</style>
+    <button onclick="window.print()">طباعة / حفظ PDF</button><header><h2>مركز إصدار المستندات والقرارات</h2>
+    <h1>{safe(issued.title)}</h1><p>رقم الإصدار: {safe(issued.serial_number)}</p></header>
+    <div class="meta">{student_html}<p>تاريخ الإصدار: {issued.issued_at.strftime('%Y-%m-%d')}</p></div>
+    <div class="body">{body}</div><footer><span>نسخة صادرة محفوظة بالنظام</span><span>لا تتضمن هذه النسخة توقيعًا أو ختمًا رسميًا</span></footer></html>"""
+
