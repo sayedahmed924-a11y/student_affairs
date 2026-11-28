@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import Base, engine, get_db, SessionLocal
-from .models import User, Department, Student, AuditLog
+from .models import User, Department, Student, AuditLog, AcademicEvent
 from .security import hash_password, verify_password, create_access_token, ALGORITHM
 
 DEPARTMENTS = [
@@ -477,3 +477,203 @@ document.getElementById('login').onsubmit=async e=>{e.preventDefault();try{const
 document.getElementById('studentForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),o=Object.fromEntries(f);o.department_id=o.department_id?Number(o.department_id):null;try{await api('/api/students',{method:'POST',body:JSON.stringify(o)});msg.textContent='تم حفظ الطالب';e.target.reset();await load()}catch(x){msg.textContent=x.message}};
 document.getElementById('search').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),p=new URLSearchParams();for(const [k,v] of f)if(v)p.set(k,v);try{render(await api('/api/students?'+p.toString()))}catch(x){msg.textContent=x.message}};
 </script></html>""")
+
+
+# ---------------- Unified academic history and narrative statement ----------------
+import hashlib
+
+AcademicEventType = Literal[
+    "enrollment", "annual_result", "department_transfer", "semester_registration",
+    "course_result", "warning", "excuse", "suspension", "status_change", "graduation", "other"
+]
+
+class AcademicEventCreate(BaseModel):
+    event_type: AcademicEventType
+    event_date: datetime | None = None
+    academic_year: str = Field(default="", max_length=20)
+    semester: str = Field(default="", max_length=40)
+    title: str = Field(default="", max_length=240)
+    details: dict = Field(default_factory=dict)
+    source_type: Literal["manual", "excel", "decision", "legacy_import"] = "manual"
+    source_reference: str = Field(default="", max_length=240)
+    source_file: str = Field(default="", max_length=240)
+    source_row: int | None = Field(default=None, ge=1)
+    decision_number: str = Field(default="", max_length=100)
+    decision_date: datetime | None = None
+    approval_status: Literal["approved", "pending", "rejected", "unverified"] = "unverified"
+
+def _event_payload(e: AcademicEvent):
+    try:
+        details = json.loads(e.details_json or "{}")
+    except (TypeError, ValueError):
+        details = {}
+    return {
+        "id": e.id, "event_type": e.event_type, "event_date": e.event_date,
+        "academic_year": e.academic_year, "semester": e.semester, "title": e.title,
+        "details": details, "source_type": e.source_type,
+        "source_reference": e.source_reference, "source_file": e.source_file,
+        "source_row": e.source_row, "decision_number": e.decision_number,
+        "decision_date": e.decision_date, "approval_status": e.approval_status,
+        "created_at": e.created_at
+    }
+
+def _event_dedup_key(student_id: int, data: AcademicEventCreate) -> str:
+    # Stable identity for repeated imports of the same source fact.
+    identity = {
+        "student": student_id, "type": data.event_type,
+        "date": data.event_date.isoformat() if data.event_date else "",
+        "year": data.academic_year.strip(), "semester": data.semester.strip(),
+        "title": data.title.strip(), "details": data.details,
+        "decision": data.decision_number.strip()
+    }
+    canonical = json.dumps(identity, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+@app.post("/api/students/{student_id}/academic-events", status_code=201)
+def add_academic_event(student_id: int, data: AcademicEventCreate,
+                       db: Session = Depends(get_db), user: User = Depends(require_registrar)):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    if data.event_type in ("excuse", "suspension", "warning", "department_transfer") and data.approval_status == "approved" and not (data.decision_number or data.source_reference):
+        raise HTTPException(status_code=422, detail="القرار المعتمد يحتاج رقم قرار أو مرجع مستند")
+    key = _event_dedup_key(student_id, data)
+    existing = db.scalar(select(AcademicEvent).where(
+        AcademicEvent.student_id == student_id, AcademicEvent.dedup_key == key))
+    if existing:
+        return {"duplicate": True, "event": _event_payload(existing),
+                "message": "هذه الواقعة مسجلة بالفعل؛ لم تتم إضافتها مرة أخرى"}
+    event = AcademicEvent(
+        student_id=student_id, event_type=data.event_type, event_date=data.event_date,
+        academic_year=data.academic_year.strip(), semester=data.semester.strip(),
+        title=data.title.strip(), details_json=json.dumps(data.details, ensure_ascii=False, default=str),
+        source_type=data.source_type, source_reference=data.source_reference.strip(),
+        source_file=data.source_file.strip(), source_row=data.source_row,
+        decision_number=data.decision_number.strip(), decision_date=data.decision_date,
+        approval_status=data.approval_status, dedup_key=key, created_by=user.id)
+    db.add(event)
+    try:
+        db.flush()
+        audit(db, user, "create", "academic_event", event.id,
+              new_value=_event_payload(event), reason="إضافة واقعة إلى السجل الأكاديمي التاريخي")
+        db.commit()
+        db.refresh(event)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="تعارض أثناء تسجيل الواقعة؛ أعد تحميل السجل")
+    return {"duplicate": False, "event": _event_payload(event), "message": "تم تسجيل الواقعة"}
+
+@app.get("/api/students/{student_id}/academic-events")
+def list_academic_events(student_id: int, db: Session = Depends(get_db),
+                         user: User = Depends(current_user)):
+    if not db.get(Student, student_id):
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    rows = db.scalars(select(AcademicEvent).where(
+        AcademicEvent.student_id == student_id).order_by(
+        AcademicEvent.event_date.is_(None), AcademicEvent.event_date,
+        AcademicEvent.academic_year, AcademicEvent.semester, AcademicEvent.id)).all()
+    return [_event_payload(e) for e in rows]
+
+@app.get("/api/students/{student_id}/academic-statement")
+def academic_statement(student_id: int, as_of: datetime | None = None,
+                       db: Session = Depends(get_db), user: User = Depends(current_user)):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    cutoff = as_of or datetime.utcnow()
+    dept = db.get(Department, student.department_id) if student.department_id else None
+    rows = db.scalars(select(AcademicEvent).where(
+        AcademicEvent.student_id == student_id,
+        (AcademicEvent.event_date.is_(None)) | (AcademicEvent.event_date <= cutoff)
+    ).order_by(AcademicEvent.event_date.is_(None), AcademicEvent.event_date,
+               AcademicEvent.academic_year, AcademicEvent.semester, AcademicEvent.id)).all()
+    events = [_event_payload(e) for e in rows]
+
+    # Merge exact duplicate semester markers and flag conflicting semester records.
+    semester_groups = {}
+    for e in events:
+        if e["event_type"] in ("semester_registration", "course_result") and e["academic_year"] and e["semester"]:
+            k = (e["academic_year"], e["semester"])
+            semester_groups.setdefault(k, []).append(e)
+    duplicate_ids, conflicts = set(), []
+    for key, group in semester_groups.items():
+        signatures = {json.dumps(x["details"], ensure_ascii=False, sort_keys=True, default=str) for x in group}
+        if len(group) > 1 and len(signatures) == 1:
+            duplicate_ids.update(x["id"] for x in group[1:])
+        elif len(group) > 1 and len(signatures) > 1:
+            conflicts.append({"academic_year": key[0], "semester": key[1],
+                              "event_ids": [x["id"] for x in group],
+                              "message": "توجد سجلات متعددة للفصل؛ يلزم مراجعة مصدرها قبل اعتماد نتيجة موحدة"})
+    events = [e for e in events if e["id"] not in duplicate_ids]
+
+    labels = {
+        "enrollment": "قيد الطالب", "annual_result": "النتيجة السنوية",
+        "department_transfer": "التوزيع على القسم التخصصي",
+        "semester_registration": "التسجيل بالفصل الدراسي", "course_result": "نتائج المقررات",
+        "warning": "إنذار أكاديمي", "excuse": "عذر معتمد",
+        "suspension": "إيقاف القيد", "status_change": "تغيير الحالة",
+        "graduation": "التخرج", "other": "واقعة أخرى"
+    }
+    paragraphs = []
+    if student.created_at:
+        paragraphs.append(f"قُيّد الطالب {student.full_name}، رقم جامعي {student.university_number}، بملف شؤون الطلاب.")
+    if not events:
+        paragraphs.append("لا تتوافر في السجل الأكاديمي وقائع تاريخية تفصيلية كافية لإعداد تسلسل دراسي موثق.")
+    for e in events:
+        if e["approval_status"] == "rejected":
+            continue
+        date_text = e["event_date"].strftime("%Y-%m-%d") if e["event_date"] else "تاريخ غير متاح"
+        period = " — ".join(x for x in [e["academic_year"], e["semester"]] if x)
+        title = e["title"] or labels.get(e["event_type"], "واقعة")
+        d = e["details"]
+        sentence = f"بتاريخ {date_text}"
+        if period: sentence += f" خلال {period}"
+        sentence += f": {title}."
+        if e["event_type"] == "department_transfer":
+            sentence += f" القسم المسجل: {d.get('department_name', 'غير محدد')}."
+        if e["event_type"] in ("annual_result", "course_result"):
+            sentence += f" النتيجة المسجلة: {d.get('result', 'غير متاحة')}."
+        if e["event_type"] == "semester_registration":
+            sentence += " تم تسجيل الفصل الدراسي وفق الواقعة المسجلة."
+        if e["event_type"] == "warning":
+            sentence += f" مستوى الإنذار: {d.get('level', 'غير محدد')}."
+        if e["event_type"] in ("excuse", "suspension"):
+            sentence += f" حالة الاعتماد: {e['approval_status']}."
+        if e["decision_number"]:
+            sentence += f" القرار رقم {e['decision_number']}."
+        paragraphs.append(sentence)
+
+    latest_gpa = next((e["details"].get("gpa") for e in reversed(events)
+                       if e["details"].get("gpa") is not None), None)
+    latest_hours = next((e["details"].get("earned_hours") for e in reversed(events)
+                         if e["details"].get("earned_hours") is not None), None)
+    current_status = {"active":"مقيد", "suspended":"موقوف القيد", "withdrawn":"منسحب",
+                      "graduated":"خريج", "dismissed":"مفصول"}.get(student.student_status, "غير محدد")
+    paragraphs.append(
+        f"وحتى تاريخ {cutoff.strftime('%Y-%m-%d')}، الحالة المسجلة بالنظام: {current_status}، "
+        f"والمرحلة: {'إعدادي' if student.academic_stage == 'preparatory' else 'مرحلة القسم'}، "
+        f"والقسم: {dept.name if dept else 'غير متاح'}. "
+        f"المعدل التراكمي: {latest_gpa if latest_gpa is not None else 'غير متاح بالسجل التاريخي'}، "
+        f"والساعات المجتازة: {latest_hours if latest_hours is not None else 'غير متاحة بالسجل التاريخي'}."
+    )
+    missing = []
+    if not any(e["event_type"] == "annual_result" for e in events): missing.append("النتائج السنوية")
+    if not any(e["event_type"] == "semester_registration" for e in events): missing.append("التسجيلات الفصلية")
+    if latest_gpa is None: missing.append("المعدل التراكمي")
+    if latest_hours is None: missing.append("الساعات المجتازة")
+    if not any(e["event_type"] == "department_transfer" for e in events) and student.academic_stage == "department":
+        missing.append("تفاصيل قرار التوزيع على القسم")
+    if missing:
+        paragraphs.append("تنبيه استكمال: لا تتوافر حاليًا بيانات موثقة عن " + "، ".join(missing) + ".")
+    paragraphs.append(
+        "وقد حُرر هذا البيان استنادًا إلى الوقائع المسجلة والمراجع والقرارات المرتبطة بها في النظام "
+        "حتى تاريخ الاستخراج الموضح أعلاه، ولا يُعد إثباتًا لأي واقعة غير مدعومة بمستند أو سجل معتمد."
+    )
+    return {
+        "student": student_dict(student), "as_of": cutoff,
+        "department_name": dept.name if dept else None,
+        "narrative": "\\n\\n".join(paragraphs),
+        "events": events, "missing_data": missing, "conflicts": conflicts,
+        "deduplicated_event_ids": sorted(duplicate_ids),
+        "data_quality": "needs_review" if missing or conflicts else "complete"
+    }
