@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from ..models import User
 from ..security import hash_password, verify_password, create_access_token
 from ..repositories.user_repository import repository
-from ..controllers.dependencies import audit
+from .audit_writer import audit
 
 class UserServiceError(Exception):
     def __init__(self, status_code: int, detail: str):
