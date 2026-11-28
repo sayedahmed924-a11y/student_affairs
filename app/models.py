@@ -166,3 +166,34 @@ class StudentDocument(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     uploaded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class ExcelImportBatch(Base):
+    __tablename__ = "excel_import_batches"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_filename: Mapped[str] = mapped_column(String(240))
+    source_kind: Mapped[str] = mapped_column(String(40), default="auto")
+    department_code: Mapped[str] = mapped_column(String(30), default="")
+    academic_year: Mapped[str] = mapped_column(String(20), default="")
+    status: Mapped[str] = mapped_column(String(30), default="preview")
+    total_rows: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    committed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ExcelImportRow(Base):
+    __tablename__ = "excel_import_rows"
+    __table_args__ = (UniqueConstraint("batch_id", "sheet_name", "row_number", name="uq_excel_import_source_row"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("excel_import_batches.id"), index=True)
+    sheet_name: Mapped[str] = mapped_column(String(160), default="")
+    row_number: Mapped[int] = mapped_column(Integer)
+    record_kind: Mapped[str] = mapped_column(String(40), default="source_template")
+    student_number: Mapped[str] = mapped_column(String(50), default="", index=True)
+    student_name: Mapped[str] = mapped_column(String(220), default="")
+    parsed_json: Mapped[str] = mapped_column(Text, default="{}")
+    raw_json: Mapped[str] = mapped_column(Text, default="[]")
+    warnings_json: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(30), default="pending")
+    student_id: Mapped[int | None] = mapped_column(ForeignKey("students.id"), nullable=True)
