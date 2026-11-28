@@ -39,12 +39,15 @@ jobs:
           columns = {column["name"] for column in inspector.get_columns("users")}
           assert "department_id" in columns, "Migration did not add users.department_id"
           assert "ix_users_department_id" in {index["name"] for index in inspector.get_indexes("users")}
+          assert "student_department_history" in inspector.get_table_names()
           print("Legacy database migration verified")
           PY
       - name: Run access-control tests
         run: pytest -q
       - name: Run finance ledger tests
         run: pytest -q tests/test_finance.py
+      - name: Run preparatory distribution tests
+        run: pytest -q tests/test_student_distribution.py
       - name: Import application and verify routes
         run: |
           python - <<'PY'
@@ -52,7 +55,7 @@ jobs:
           routes = {getattr(route, "path", None) for route in app.routes}
           required = {
               "/", "/health", "/api/login", "/api/me",
-              "/api/students", "/api/students/{student_id}",
+              "/api/students", "/api/students/{student_id}", "/api/students/{student_id}/assign-department", "/api/students/{student_id}/department-history",
               "/api/departments", "/api/departments/{department_id}",
               "/api/users", "/api/users/{user_id}", "/api/audit",
               "/api/students/import/preview", "/api/students/import/commit",
