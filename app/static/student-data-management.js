@@ -142,6 +142,20 @@
       $("sdmFinanceForm").onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.target));try{await api("/api/students/"+currentStudent.id+"/finance",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});$("sdmFinance").click();msg("تم تسجيل الحركة المالية.");}catch(x){msg(x.message,true);}};
     }catch(x){msg(x.message,true);}
   };
+
+  $("sdmDocuments").onclick=async()=>{
+    try{
+      const rows=await api("/api/students/"+currentStudent.id+"/documents");
+      $("sdmDocumentsPanel").innerHTML='<h2>المستندات المؤيدة</h2><form id="sdmDocumentForm" class="form-grid"><div class="field"><label>اختر المستند</label><input name="file" type="file" required></div><div class="field"><label>وصف المستند</label><input name="description" placeholder="قرار، طلب، شهادة..."></div><div class="field" style="align-self:end"><button>رفع وحفظ المستند</button></div></form><div class="table-wrap"><table><thead><tr><th>اسم الملف</th><th>الوصف</th><th>تاريخ الإرفاق</th><th>تنزيل</th></tr></thead><tbody>'+rows.map(x=>'<tr><td>'+escapeHtml(x.filename)+'</td><td>'+escapeHtml(x.description)+'</td><td>'+escapeHtml(x.created_at)+'</td><td><a href="'+escapeHtml(x.download_url)+'" target="_blank">تنزيل</a></td></tr>').join("")+'</tbody></table></div>';
+      $("sdmDocumentsPanel").hidden=false;
+      $("sdmDocumentForm").onsubmit=async e=>{
+        e.preventDefault();const fd=new FormData(e.target);
+        try{await api("/api/students/"+currentStudent.id+"/documents",{method:"POST",body:fd});$("sdmDocuments").click();msg("تم حفظ المستند داخل قاعدة البيانات.");}
+        catch(x){msg(x.message,true);}
+      };
+    }catch(x){msg(x.message,true);}
+  };
+
   $("sdmArchive").onclick=async()=>{
     const reason=prompt("سبب أرشفة ملف الطالب. لن يتم حذف السجل نهائيًا:");
     if(!reason||reason.trim().length<5)return;
