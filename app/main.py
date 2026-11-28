@@ -133,13 +133,15 @@ def ensure_student_scope(db: Session, user: User, student: Student):
     if not user.department_id or student.department_id != user.department_id:
         raise HTTPException(status_code=403, detail="لا يمكنك الوصول إلا إلى ملفات القسم المسند إليك")
 
-def ensure_department_scope(user: User, stage: str, department_id: int | None):
+def ensure_department_scope(db: Session, user: User, stage: str, department_id: int | None):
     if user.role == "super_admin":
         return
     if user.role != "registrar" or not department_id or stage != "department":
         raise HTTPException(status_code=403, detail="موظف القسم لا يملك صلاحية تسجيل أو إدارة طلاب خارج قسمه")
     if user.department_group == "PET_GAS_MINES":
-        # Group assignment is validated against actual department codes below.
+        target = db.get(Department, department_id)
+        if not target or target.code not in PET_GAS_MINES_CODES:
+            raise HTTPException(status_code=403, detail="يمكنك إدارة أقسام البترول والغازات والمناجم فقط")
         return
     if user.department_id != department_id:
         raise HTTPException(status_code=403, detail="لا يمكنك تسجيل طالب في قسم آخر")
@@ -248,7 +250,7 @@ def create_student(data: StudentCreate, db: Session = Depends(get_db), user: Use
     if not number or not name:
         raise HTTPException(status_code=422, detail="الرقم الجامعي والاسم مطلوبان")
     validate_student_department(db, data.academic_stage, data.department_id)
-    ensure_department_scope(user, data.academic_stage, data.department_id)
+    ensure_department_scope(db, user, data.academic_stage, data.department_id)
     if user.department_group == "PET_GAS_MINES":
         dept = db.get(Department, data.department_id) if data.department_id else None
         if not dept or dept.code not in PET_GAS_MINES_CODES: raise HTTPException(status_code=403, detail="يمكنك التسجيل في البترول والغازات والمناجم فقط")
@@ -285,7 +287,7 @@ def update_student(student_id: int, data: StudentUpdate, db: Session = Depends(g
     next_stage = changes.get("academic_stage", student.academic_stage)
     next_department = changes.get("department_id", student.department_id)
     validate_student_department(db, next_stage, next_department)
-    ensure_department_scope(user, next_stage, next_department)
+    ensure_department_scope(db, user, next_stage, next_department)
     old = student_dict(student)
     for key, value in changes.items():
         if isinstance(value, str): value = value.strip()
@@ -1318,7 +1320,7 @@ def managed_update_student(student_id: int, data: StudentManagedUpdate,
     incoming = data.model_dump(exclude={"reason", "source_reference"}, exclude_unset=True)
     merged = {**old, **incoming}
     validate_student_department(db, merged["academic_stage"], merged["department_id"])
-    ensure_department_scope(user, merged["academic_stage"], merged["department_id"])
+    ensure_department_scope(db, user, merged["academic_stage"], merged["department_id"])
     if user.department_group == "PET_GAS_MINES":
         target_department = db.get(Department, merged["department_id"]) if merged["department_id"] else None
         if not target_department or target_department.code not in PET_GAS_MINES_CODES:
