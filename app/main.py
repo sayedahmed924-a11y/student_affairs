@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from .config import settings
 from .database import Base, engine, get_db, SessionLocal
-from .models import User, Department, Student, AuditLog, AcademicEvent, DocumentRequest, DocumentApproval, DocumentSequence, IssuedDocument, StudentProfile, StudentFinancialRecord, StudentArchive
+from .models import User, Department, Student, AuditLog, AcademicEvent, DocumentRequest, DocumentApproval, DocumentSequence, IssuedDocument, StudentProfile, StudentFinancialRecord, StudentArchive, StudentDocument
 from .security import hash_password, verify_password, create_access_token, ALGORITHM
 
 DEPARTMENTS = [
@@ -1128,9 +1128,9 @@ def apply_managed_snapshot(db: Session, student: Student, snapshot: dict):
         if key in snapshot:
             setattr(student, key, snapshot[key])
     profile_fields = ("nationality", "national_id", "address", "phone", "email")
-    profile_values = {k: snapshot.get(k, "") or "" for k in profile_fields}
+    profile_values = {k: snapshot.get(k, "") or "" for k in profile_fields if k in snapshot}
     profile = db.scalar(select(StudentProfile).where(StudentProfile.student_id == student.id))
-    if any(profile_values.values()) or profile:
+    if profile_values and (any(profile_values.values()) or profile):
         if not profile:
             profile = StudentProfile(student_id=student.id)
             db.add(profile)
@@ -1415,3 +1415,51 @@ def commit_student_sync(batch: ExcelSyncCommit, db: Session = Depends(get_db), u
 def student_archive_status(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
     record = db.scalar(select(StudentArchive).where(StudentArchive.student_id == student_id))
     return {"archived": bool(record and record.archived), "reason": record.reason if record else ""}
+
+
+@app.post("/api/students/{student_id}/documents", status_code=201)
+async def upload_student_document(student_id: int, file: UploadFile = File(...),
+                                  description: str = Form(default=""),
+                                  db: Session = Depends(get_db), user: User = Depends(require_registrar)):
+    if not db.get(Student, student_id):
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="الملف فارغ")
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="الحد الأقصى لحجم المستند 10 ميجابايت")
+    filename = (file.filename or "document").replace("\\", "_").replace("/", "_")[:240]
+    document = StudentDocument(student_id=student_id, filename=filename,
+        content_type=file.content_type or "application/octet-stream", file_data=raw,
+        description=description.strip(), uploaded_by=user.id)
+    db.add(document)
+    db.flush()
+    audit(db, user, "upload", "student_document", document.id,
+          new_value={"student_id": student_id, "filename": filename, "content_type": document.content_type},
+          reason=description.strip() or "إرفاق مستند مؤيد بملف الطالب")
+    db.commit()
+    return {"id": document.id, "filename": filename, "description": document.description,
+            "created_at": document.created_at}
+
+@app.get("/api/students/{student_id}/documents")
+def list_student_documents(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    if not db.get(Student, student_id):
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    rows = db.scalars(select(StudentDocument).where(StudentDocument.student_id == student_id)
+                      .order_by(StudentDocument.id.desc())).all()
+    return [{"id": x.id, "filename": x.filename, "description": x.description,
+             "content_type": x.content_type, "created_at": x.created_at,
+             "download_url": f"/api/students/{student_id}/documents/{x.id}/download"} for x in rows]
+
+@app.get("/api/students/{student_id}/documents/{document_id}/download")
+def download_student_document(student_id: int, document_id: int,
+                              db: Session = Depends(get_db), user: User = Depends(current_user)):
+    from fastapi.responses import Response
+    document = db.scalar(select(StudentDocument).where(
+        StudentDocument.id == document_id, StudentDocument.student_id == student_id))
+    if not document:
+        raise HTTPException(status_code=404, detail="المستند غير موجود")
+    safe_name = document.filename.replace('"', "")
+    return Response(content=document.file_data, media_type=document.content_type,
+                    headers={"Content-Disposition": f'attachment; filename="{safe_name}"'})
+
