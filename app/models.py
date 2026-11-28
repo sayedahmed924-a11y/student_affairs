@@ -150,3 +150,17 @@ class StudentArchive(Base):
     reason: Mapped[str] = mapped_column(Text)
     archived_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     archived_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+from sqlalchemy import LargeBinary
+
+class StudentDocument(Base):
+    __tablename__ = "student_documents"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(240))
+    content_type: Mapped[str] = mapped_column(String(120), default="application/octet-stream")
+    file_data: Mapped[bytes] = mapped_column(LargeBinary)
+    description: Mapped[str] = mapped_column(Text, default="")
+    uploaded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
