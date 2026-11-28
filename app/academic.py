@@ -416,3 +416,320 @@ def academic_summary(department_id: int | None = None, db: Session = Depends(get
         "departments": [{"department_id": x[0], "department_name": x[1], "students": x[2]} for x in grouped],
         "statuses": [{"status": x[0], "count": x[1]} for x in statuses],
         "generated_at": datetime.utcnow()}
+
+
+
+# -------------------- توزيع طلاب الفرقة الإعدادية --------------------
+class PreparatoryDistributionCycle(Base):
+    __tablename__ = "preparatory_distribution_cycles"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(180))
+    academic_year: Mapped[str] = mapped_column(String(20), index=True)
+    decision_number: Mapped[str] = mapped_column(String(80))
+    decision_date: Mapped[date] = mapped_column(Date)
+    approving_authority: Mapped[str] = mapped_column(String(180))
+    decision_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class PreparatoryDistributionEntry(Base):
+    __tablename__ = "preparatory_distribution_entries"
+    __table_args__ = (UniqueConstraint("cycle_id", "student_id", name="uq_distribution_cycle_student"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    cycle_id: Mapped[int] = mapped_column(ForeignKey("preparatory_distribution_cycles.id"), index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), index=True)
+    total_score: Mapped[float] = mapped_column(Float)
+    max_score: Mapped[float] = mapped_column(Float, default=100)
+    result_details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    preferences_json: Mapped[str] = mapped_column(Text)
+    assigned_department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), nullable=True)
+    assignment_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class DistributionScoreLine(BaseModel):
+    subject: str = Field(min_length=1, max_length=120)
+    score: float = Field(ge=0)
+    max_score: float = Field(gt=0)
+
+
+class DistributionCycleCreate(BaseModel):
+    title: str = Field(min_length=3, max_length=180)
+    academic_year: str = Field(min_length=4, max_length=20)
+    decision_number: str = Field(min_length=1, max_length=80)
+    decision_date: date
+    approving_authority: str = Field(min_length=3, max_length=180)
+    decision_notes: str | None = Field(default=None, max_length=4000)
+
+
+class DistributionEntryCreate(BaseModel):
+    student_id: int
+    total_score: float = Field(ge=0)
+    max_score: float = Field(gt=0)
+    result_details: list[DistributionScoreLine] = Field(default_factory=list, max_length=30)
+    preferences: list[int] = Field(min_length=1, max_length=10)
+    assigned_department_id: int | None = None
+    assignment_notes: str | None = Field(default=None, max_length=2000)
+
+
+def distribution_cycle_dict(cycle: PreparatoryDistributionCycle):
+    return {"id": cycle.id, "title": cycle.title, "academic_year": cycle.academic_year,
+        "decision_number": cycle.decision_number, "decision_date": cycle.decision_date,
+        "approving_authority": cycle.approving_authority, "decision_notes": cycle.decision_notes,
+        "status": cycle.status, "approved_at": cycle.approved_at, "created_at": cycle.created_at}
+
+
+def distribution_entry_dict(entry: PreparatoryDistributionEntry, student: Student,
+                            departments: dict[int, Department]):
+    import json
+    prefs = json.loads(entry.preferences_json or "[]")
+    return {"id": entry.id, "student_id": student.id, "university_number": student.university_number,
+        "full_name": student.full_name, "total_score": entry.total_score, "max_score": entry.max_score,
+        "percentage": round(entry.total_score / entry.max_score * 100, 2) if entry.max_score else 0,
+        "result_details": json.loads(entry.result_details or "[]"),
+        "preferences": [{"rank": i + 1, "department_id": dep_id,
+            "department_name": departments[dep_id].name if dep_id in departments else "قسم غير متاح"}
+            for i, dep_id in enumerate(prefs)],
+        "assigned_department_id": entry.assigned_department_id,
+        "assigned_department_name": departments[entry.assigned_department_id].name
+            if entry.assigned_department_id in departments else None,
+        "assignment_notes": entry.assignment_notes}
+
+
+@router.post("/preparatory-distribution/cycles", status_code=201)
+def create_distribution_cycle(data: DistributionCycleCreate, db: Session = Depends(get_db),
+                              user: User = Depends(registrar)):
+    cycle = PreparatoryDistributionCycle(title=data.title.strip(), academic_year=data.academic_year.strip(),
+        decision_number=data.decision_number.strip(), decision_date=data.decision_date,
+        approving_authority=data.approving_authority.strip(),
+        decision_notes=data.decision_notes.strip() if data.decision_notes else None,
+        created_by=user.id)
+    db.add(cycle)
+    db.flush()
+    audit(db, user, "create", "preparatory_distribution_cycle", cycle.id,
+        new=distribution_cycle_dict(cycle), reason=data.decision_notes)
+    db.commit()
+    return distribution_cycle_dict(cycle)
+
+
+@router.get("/preparatory-distribution/cycles")
+def list_distribution_cycles(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    cycles = db.scalars(select(PreparatoryDistributionCycle).order_by(
+        PreparatoryDistributionCycle.created_at.desc(), PreparatoryDistributionCycle.id.desc())).all()
+    return [distribution_cycle_dict(x) for x in cycles]
+
+
+@router.post("/preparatory-distribution/cycles/{cycle_id}/entries", status_code=201)
+def save_distribution_entry(cycle_id: int, data: DistributionEntryCreate,
+                            db: Session = Depends(get_db), user: User = Depends(registrar)):
+    import json
+    cycle = db.get(PreparatoryDistributionCycle, cycle_id)
+    if not cycle:
+        raise HTTPException(status_code=404, detail="عملية التوزيع غير موجودة")
+    if cycle.status != "draft":
+        raise HTTPException(status_code=409, detail="تم اعتماد التوزيع ولا يمكن تعديل سجلاته")
+    student = db.get(Student, data.student_id)
+    if not student or student.academic_stage != "preparatory":
+        raise HTTPException(status_code=422, detail="يجب اختيار طالب مقيد بالفرقة الإعدادية")
+    if student.student_status != "active":
+        raise HTTPException(status_code=422, detail="لا يمكن توزيع طالب حالته غير مقيد")
+    if data.total_score > data.max_score:
+        raise HTTPException(status_code=422, detail="المجموع لا يمكن أن يتجاوز النهاية العظمى")
+    if len(set(data.preferences)) != len(data.preferences):
+        raise HTTPException(status_code=422, detail="لا يمكن تكرار القسم في الرغبات")
+    departments = db.scalars(select(Department).where(
+        Department.id.in_(set(data.preferences + ([data.assigned_department_id] if data.assigned_department_id else []))),
+        Department.is_active.is_(True))).all()
+    department_map = {x.id: x for x in departments}
+    if any(dep_id not in department_map for dep_id in data.preferences):
+        raise HTTPException(status_code=422, detail="توجد رغبة لقسم غير مفعل أو غير موجود")
+    if data.assigned_department_id is not None and data.assigned_department_id not in department_map:
+        raise HTTPException(status_code=422, detail="القسم الموزع إليه غير مفعل أو غير موجود")
+    for line in data.result_details:
+        if line.score > line.max_score:
+            raise HTTPException(status_code=422, detail=f"درجة مادة {line.subject} تتجاوز النهاية العظمى")
+    existing = db.scalar(select(PreparatoryDistributionEntry).where(
+        PreparatoryDistributionEntry.cycle_id == cycle_id,
+        PreparatoryDistributionEntry.student_id == student.id))
+    old = None
+    if existing:
+        old = {"total_score": existing.total_score, "preferences": json.loads(existing.preferences_json),
+               "assigned_department_id": existing.assigned_department_id}
+        existing.total_score = data.total_score
+        existing.max_score = data.max_score
+        existing.result_details = json.dumps([x.model_dump() for x in data.result_details], ensure_ascii=False)
+        existing.preferences_json = json.dumps(data.preferences)
+        existing.assigned_department_id = data.assigned_department_id
+        existing.assignment_notes = data.assignment_notes.strip() if data.assignment_notes else None
+        entry = existing
+        action = "update"
+    else:
+        entry = PreparatoryDistributionEntry(cycle_id=cycle_id, student_id=student.id,
+            total_score=data.total_score, max_score=data.max_score,
+            result_details=json.dumps([x.model_dump() for x in data.result_details], ensure_ascii=False),
+            preferences_json=json.dumps(data.preferences),
+            assigned_department_id=data.assigned_department_id,
+            assignment_notes=data.assignment_notes.strip() if data.assignment_notes else None)
+        db.add(entry)
+        action = "create"
+    try:
+        db.flush()
+        audit(db, user, action, "preparatory_distribution_entry", entry.id, old,
+            {"cycle_id": cycle_id, "student_id": student.id, "total_score": data.total_score,
+             "preferences": data.preferences, "assigned_department_id": data.assigned_department_id})
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="يوجد سجل توزيع مكرر لهذا الطالب")
+    return {"id": entry.id, "student_id": student.id, "total_score": entry.total_score,
+        "preferences": data.preferences, "assigned_department_id": entry.assigned_department_id}
+
+
+@router.get("/preparatory-distribution/cycles/{cycle_id}/entries")
+def list_distribution_entries(cycle_id: int, department_id: int | None = None,
+                              db: Session = Depends(get_db), user: User = Depends(current_user)):
+    import json
+    cycle = db.get(PreparatoryDistributionCycle, cycle_id)
+    if not cycle:
+        raise HTTPException(status_code=404, detail="عملية التوزيع غير موجودة")
+    stmt = select(PreparatoryDistributionEntry, Student).join(
+        Student, Student.id == PreparatoryDistributionEntry.student_id).where(
+        PreparatoryDistributionEntry.cycle_id == cycle_id)
+    if department_id is not None:
+        stmt = stmt.where(PreparatoryDistributionEntry.assigned_department_id == department_id)
+    rows = db.execute(stmt.order_by(PreparatoryDistributionEntry.total_score.desc(),
+        Student.university_number)).all()
+    dep_ids = set()
+    for entry, _student in rows:
+        dep_ids.update(json.loads(entry.preferences_json or "[]"))
+        if entry.assigned_department_id:
+            dep_ids.add(entry.assigned_department_id)
+    dep_map = {d.id: d for d in db.scalars(select(Department).where(Department.id.in_(dep_ids))).all()} if dep_ids else {}
+    return {"cycle": distribution_cycle_dict(cycle),
+        "count": len(rows), "items": [distribution_entry_dict(e, s, dep_map) for e, s in rows]}
+
+
+@router.get("/preparatory-distribution/cycles/{cycle_id}/rosters")
+def distribution_department_rosters(cycle_id: int, db: Session = Depends(get_db),
+                                    user: User = Depends(current_user)):
+    cycle = db.get(PreparatoryDistributionCycle, cycle_id)
+    if not cycle:
+        raise HTTPException(status_code=404, detail="عملية التوزيع غير موجودة")
+    if cycle.status != "approved":
+        raise HTTPException(status_code=409, detail="اعتمد قرار التوزيع أولاً لاستخراج الكشوف النهائية")
+    rows = db.execute(select(PreparatoryDistributionEntry, Student, Department).join(
+        Student, Student.id == PreparatoryDistributionEntry.student_id).join(
+        Department, Department.id == PreparatoryDistributionEntry.assigned_department_id).where(
+        PreparatoryDistributionEntry.cycle_id == cycle_id).order_by(
+        Department.sort_order, Department.name, Student.full_name, Student.university_number)).all()
+    rosters = {}
+    for entry, student, department in rows:
+        item = {"student_id": student.id, "university_number": student.university_number,
+            "full_name": student.full_name, "total_score": entry.total_score,
+            "max_score": entry.max_score, "percentage": round(entry.total_score / entry.max_score * 100, 2),
+            "assignment_notes": entry.assignment_notes}
+        rosters.setdefault(str(department.id), {"department_id": department.id,
+            "department_name": department.name, "count": 0, "students": []})
+        rosters[str(department.id)]["students"].append(item)
+        rosters[str(department.id)]["count"] += 1
+    return {"cycle": distribution_cycle_dict(cycle), "departments": list(rosters.values()),
+        "total_assigned": len(rows)}
+
+
+@router.get("/preparatory-distribution/cycles/{cycle_id}/rosters.xlsx")
+def export_distribution_rosters(cycle_id: int, department_id: int | None = None,
+                                db: Session = Depends(get_db), user: User = Depends(current_user)):
+    cycle = db.get(PreparatoryDistributionCycle, cycle_id)
+    if not cycle:
+        raise HTTPException(status_code=404, detail="عملية التوزيع غير موجودة")
+    if cycle.status != "approved":
+        raise HTTPException(status_code=409, detail="اعتمد قرار التوزيع أولاً لتصدير الكشوف النهائية")
+    stmt = select(PreparatoryDistributionEntry, Student, Department).join(
+        Student, Student.id == PreparatoryDistributionEntry.student_id).join(
+        Department, Department.id == PreparatoryDistributionEntry.assigned_department_id).where(
+        PreparatoryDistributionEntry.cycle_id == cycle_id)
+    if department_id is not None:
+        stmt = stmt.where(Department.id == department_id)
+    rows = db.execute(stmt.order_by(Department.sort_order, Department.name,
+        Student.full_name, Student.university_number)).all()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "كشوف التوزيع"
+    sheet.sheet_view.rightToLeft = True
+    sheet.append(["م", "الرقم الجامعي", "اسم الطالب", "القسم", "المجموع", "النهاية العظمى", "النسبة"])
+    for index, (entry, student, department) in enumerate(rows, 1):
+        sheet.append([index, student.university_number, student.full_name, department.name,
+            entry.total_score, entry.max_score, round(entry.total_score / entry.max_score * 100, 2)])
+    for cell in sheet[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="123B5D")
+        cell.alignment = Alignment(horizontal="center")
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(horizontal="right")
+    for i, width in enumerate([8, 20, 38, 24, 14, 16, 14], 1):
+        sheet.column_dimensions[get_column_letter(i)].width = width
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    filename = f"distribution-{cycle.academic_year}.xlsx"
+    return StreamingResponse(output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.post("/preparatory-distribution/cycles/{cycle_id}/approve")
+def approve_distribution_cycle(cycle_id: int, db: Session = Depends(get_db),
+                               user: User = Depends(registrar)):
+    cycle = db.scalar(select(PreparatoryDistributionCycle).where(
+        PreparatoryDistributionCycle.id == cycle_id).with_for_update())
+    if not cycle:
+        raise HTTPException(status_code=404, detail="عملية التوزيع غير موجودة")
+    if cycle.status != "draft":
+        raise HTTPException(status_code=409, detail="قرار التوزيع معتمد بالفعل أو مغلق")
+    rows = db.execute(select(PreparatoryDistributionEntry, Student).join(
+        Student, Student.id == PreparatoryDistributionEntry.student_id).where(
+        PreparatoryDistributionEntry.cycle_id == cycle_id).with_for_update()).all()
+    if not rows:
+        raise HTTPException(status_code=422, detail="لا توجد سجلات طلاب لاعتمادها")
+    unassigned = [s.university_number for e, s in rows if e.assigned_department_id is None]
+    if unassigned:
+        raise HTTPException(status_code=422, detail=f"يوجد {len(unassigned)} طالب دون قسم موزع إليه")
+    for entry, student in rows:
+        if student.academic_stage != "preparatory":
+            raise HTTPException(status_code=409, detail=f"الطالب {student.university_number} لم يعد بالمرحلة الإعدادية")
+        department = db.get(Department, entry.assigned_department_id)
+        if not department or not department.is_active:
+            raise HTTPException(status_code=422, detail=f"القسم المخصص للطالب {student.university_number} غير مفعل")
+    for entry, student in rows:
+        old = {"academic_stage": student.academic_stage, "department_id": student.department_id,
+               "academic_year": student.academic_year}
+        transfer = StudentTransfer(student_id=student.id, from_stage="preparatory", to_stage="department",
+            from_department_id=None, to_department_id=entry.assigned_department_id,
+            transfer_date=cycle.decision_date, academic_year=cycle.academic_year,
+            decision_number=cycle.decision_number, decision_date=cycle.decision_date,
+            reason=f"توزيع الفرقة الإعدادية - {cycle.title}", created_by=user.id)
+        db.add(transfer)
+        student.academic_stage = "department"
+        student.department_id = entry.assigned_department_id
+        student.academic_year = cycle.academic_year
+        audit(db, user, "distribution_approved", "student", student.id, old,
+            {"academic_stage": "department", "department_id": entry.assigned_department_id,
+             "cycle_id": cycle.id, "decision_number": cycle.decision_number},
+            f"اعتماد قرار توزيع الفرقة الإعدادية: {cycle.title}")
+    cycle.status = "approved"
+    cycle.approved_at = datetime.utcnow()
+    cycle.approved_by = user.id
+    audit(db, user, "approve", "preparatory_distribution_cycle", cycle.id,
+        old={"status": "draft"}, new=distribution_cycle_dict(cycle),
+        reason=f"الجهة المعتمدة: {cycle.approving_authority}، القرار: {cycle.decision_number}")
+    db.commit()
+    return {"message": "تم اعتماد التوزيع وتحديث ملفات الطلاب مع حفظ تاريخ القرار",
+        "cycle": distribution_cycle_dict(cycle), "assigned_students": len(rows)}
