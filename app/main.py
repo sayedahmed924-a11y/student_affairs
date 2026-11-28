@@ -980,7 +980,7 @@ def _work_rows(db: Session, start_dt: datetime, end_dt: datetime, q: str | None 
                 student = {"full_name": st.full_name, "university_number": st.university_number} if st else None
         entity_label = WORK_ENTITY_LABELS.get(log.entity_type, log.entity_type)
         row = {
-            "id": log.id, "created_at": log.created_at.isoformat(),
+            "id": log.id, "created_at": log.created_at.replace(tzinfo=timezone.utc).astimezone(ZoneInfo("Africa/Cairo")).isoformat(),
             "employee": actor_name or ("النظام" if log.user_id is None else "مستخدم محذوف"),
             "user_id": log.user_id, "action": log.action,
             "action_label": WORK_ACTION_LABELS.get(log.action, log.action),
