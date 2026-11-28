@@ -16,6 +16,7 @@ The application is organized around MVC while retaining FastAPI, SQLAlchemy, Pos
 ## Migration status
 - Root web page is served by `controllers/pages.py`.
 - Student list/create/read/update endpoints are routed through `students_controller.py`, `student_service.py`, and `student_repository.py`.
+- Department list/create/update endpoints are routed through `departments_controller.py`, `department_service.py`, and `department_repository.py`.
 - Authentication and audit dependencies are shared through `controllers/dependencies.py`.
 - Other existing endpoint groups remain in `app/main.py` until their own migration, with their URLs and authorization unchanged.
 - Existing database schema and records are not modified by this refactor.
