@@ -80,6 +80,8 @@ def commit_student_import(batch, db: Session, user: User):
         code = row.department_code.strip().upper() if row.department_code else None
         if row.academic_stage == "preparatory" and code: raise ImportServiceError(422, f"طالب الإعدادي لا يرتبط بقسم في السطر {index}")
         if row.academic_stage == "department" and (not code or code not in departments): raise ImportServiceError(422, f"رمز القسم غير صحيح في السطر {index}: {code or ''}")
+        if user.role == "registrar" and (code is None or departments[code].id != user.department_id):
+            raise ImportServiceError(403, f"لا يمكنك استيراد طلاب خارج قسمك (السطر {index})")
         prepared.append(Student(university_number=number, full_name=name, academic_stage=row.academic_stage,
             department_id=departments[code].id if code else None, academic_year=row.academic_year.strip(), student_status=row.student_status))
     try:
