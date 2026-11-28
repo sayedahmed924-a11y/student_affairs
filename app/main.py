@@ -367,6 +367,9 @@ def update_user(user_id: int, data: UserUpdate, db: Session = Depends(get_db), u
     if not account:
         raise HTTPException(status_code=404, detail="الحساب غير موجود")
     changes = data.model_dump(exclude_unset=True)
+    if "role" in changes and changes["role"] != "registrar":
+        changes.setdefault("department_id", None)
+        changes.setdefault("department_group", None)
     if not changes:
         raise HTTPException(status_code=400, detail="لا توجد تغييرات")
     new_role = changes.get("role", account.role)
@@ -897,6 +900,17 @@ def _document_payload(db: Session, item: DocumentRequest):
 def list_document_requests(status: str | None = None, q: str | None = Query(default=None, max_length=120),
                            db: Session = Depends(get_db), user: User = Depends(current_user)):
     stmt = select(DocumentRequest).order_by(DocumentRequest.id.desc())
+    if user.role == "registrar":
+        if user.department_group == "PET_GAS_MINES":
+            allowed_ids = db.scalars(select(Department.id).where(Department.code.in_(PET_GAS_MINES_CODES))).all()
+            allowed_students = select(Student.id).where(Student.department_id.in_(allowed_ids))
+        elif user.department_id:
+            allowed_students = select(Student.id).where(Student.department_id == user.department_id)
+        else:
+            raise HTTPException(status_code=403, detail="لم يتم إسناد قسم إلى حسابك")
+        stmt = stmt.where(DocumentRequest.student_id.in_(allowed_students))
+    elif user.role != "super_admin":
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية عرض الطلبات")
     if status:
         stmt = stmt.where(DocumentRequest.status == status)
     rows = db.scalars(stmt.limit(300)).all()
@@ -921,8 +935,11 @@ def create_document_request(data: DocumentDraftCreate, db: Session = Depends(get
         if student_id and student_id != student.id:
             raise HTTPException(status_code=422, detail="بيانات الطالب غير متطابقة")
         student_id = student.id
-    if student_id and not db.get(Student, student_id):
-        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    if student_id:
+        linked_student = db.get(Student, student_id)
+        if not linked_student:
+            raise HTTPException(status_code=404, detail="الطالب غير موجود")
+        ensure_student_scope(db, user, linked_student)
     item = DocumentRequest(document_type=data.document_type, title=data.title.strip(),
                            student_id=student_id, body=data.body.strip(),
                            status="draft", created_by=user.id)
@@ -1554,6 +1571,9 @@ def commit_student_sync(batch: ExcelSyncCommit, db: Session = Depends(get_db), u
 
 @app.get("/api/students/{student_id}/archive-status")
 def student_archive_status(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    student = db.get(Student, student_id)
+    if not student: raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     record = db.scalar(select(StudentArchive).where(StudentArchive.student_id == student_id))
     return {"archived": bool(record and record.archived), "reason": record.reason if record else ""}
 
@@ -1562,8 +1582,10 @@ def student_archive_status(student_id: int, db: Session = Depends(get_db), user:
 async def upload_student_document(student_id: int, file: UploadFile = File(...),
                                   description: str = Form(default=""),
                                   db: Session = Depends(get_db), user: User = Depends(require_registrar)):
-    if not db.get(Student, student_id):
+    student = db.get(Student, student_id)
+    if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="الملف فارغ")
@@ -1602,6 +1624,7 @@ def download_student_document(student_id: int, document_id: int,
         StudentDocument.id == document_id, StudentDocument.student_id == student_id))
     if not document:
         raise HTTPException(status_code=404, detail="المستند غير موجود")
+    ensure_student_scope(db, user, db.get(Student, student_id))
     safe_name = document.filename.replace('"', "")
     return Response(content=document.file_data, media_type=document.content_type,
                     headers={"Content-Disposition": f'attachment; filename="{safe_name}"'})
