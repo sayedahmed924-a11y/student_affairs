@@ -32,7 +32,7 @@ def test_admin_summary_counts_all_departments(report_db):
     db, admin, registrar, civil, computers = report_db
     result = report_summary(db, admin)
     assert result["total"] == 4
-    assert sum(x["count"] for x in result["by_department"]) == 3
+    assert sum(x["count"] for x in result["by_department"]) == 4  # includes students without a department
     assert sum(x["count"] for x in result["by_status"]) == 4
 
 def test_registrar_reports_are_locked_to_assigned_department(report_db):
