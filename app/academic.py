@@ -627,14 +627,15 @@ def distribution_department_rosters(cycle_id: int, db: Session = Depends(get_db)
         Department, Department.id == PreparatoryDistributionEntry.assigned_department_id).where(
         PreparatoryDistributionEntry.cycle_id == cycle_id).order_by(
         Department.sort_order, Department.name, Student.full_name, Student.university_number)).all()
-    rosters = {}
+    department_stmt = select(Department).where(Department.is_active.is_(True)).order_by(Department.sort_order, Department.name)
+    departments = db.scalars(department_stmt).all()
+    rosters = {str(d.id): {"department_id": d.id, "department_name": d.name,
+        "count": 0, "students": []} for d in departments}
     for entry, student, department in rows:
         item = {"student_id": student.id, "university_number": student.university_number,
             "full_name": student.full_name, "total_score": entry.total_score,
             "max_score": entry.max_score, "percentage": round(entry.total_score / entry.max_score * 100, 2),
             "assignment_notes": entry.assignment_notes}
-        rosters.setdefault(str(department.id), {"department_id": department.id,
-            "department_name": department.name, "count": 0, "students": []})
         rosters[str(department.id)]["students"].append(item)
         rosters[str(department.id)]["count"] += 1
     return {"cycle": distribution_cycle_dict(cycle), "departments": list(rosters.values()),
@@ -659,13 +660,13 @@ def export_distribution_rosters(cycle_id: int, department_id: int | None = None,
         Student.full_name, Student.university_number)).all()
     workbook = Workbook()
     workbook.remove(workbook.active)
-    grouped = {}
+    department_stmt = select(Department).where(Department.is_active.is_(True))
+    if department_id is not None:
+        department_stmt = department_stmt.where(Department.id == department_id)
+    active_departments = db.scalars(department_stmt.order_by(Department.sort_order, Department.name)).all()
+    grouped = {d.id: {"department": d, "rows": []} for d in active_departments}
     for entry, student, department in rows:
-        grouped.setdefault(department.id, {"department": department, "rows": []})["rows"].append((entry, student))
-    if not grouped:
-        sheet = workbook.create_sheet("لا يوجد توزيع")
-        sheet.sheet_view.rightToLeft = True
-        sheet.append(["لا توجد طلاب موزعون لهذا الاختيار"])
+        grouped[department.id]["rows"].append((entry, student))
     for group in grouped.values():
         department = group["department"]
         sheet = workbook.create_sheet(department.name[:31])
