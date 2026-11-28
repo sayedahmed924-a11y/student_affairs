@@ -593,7 +593,7 @@ def academic_statement(student_id: int, as_of: datetime | None = None,
     semester_groups = {}
     for e in events:
         if e["event_type"] in ("semester_registration", "course_result") and e["academic_year"] and e["semester"]:
-            k = (e["academic_year"], e["semester"])
+            k = (e["event_type"], e["academic_year"], e["semester"])
             semester_groups.setdefault(k, []).append(e)
     duplicate_ids, conflicts = set(), []
     for key, group in semester_groups.items():
@@ -601,7 +601,7 @@ def academic_statement(student_id: int, as_of: datetime | None = None,
         if len(group) > 1 and len(signatures) == 1:
             duplicate_ids.update(x["id"] for x in group[1:])
         elif len(group) > 1 and len(signatures) > 1:
-            conflicts.append({"academic_year": key[0], "semester": key[1],
+            conflicts.append({"event_type": key[0], "academic_year": key[1], "semester": key[2],
                               "event_ids": [x["id"] for x in group],
                               "message": "توجد سجلات متعددة للفصل؛ يلزم مراجعة مصدرها قبل اعتماد نتيجة موحدة"})
     events = [e for e in events if e["id"] not in duplicate_ids]
