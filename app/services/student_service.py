@@ -76,3 +76,44 @@ def update_student(db: Session, student_id: int, data, user: User):
     db.commit()
     db.refresh(student)
     return student_dict(student)
+
+
+def assign_preparatory_student(db: Session, student_id: int, department_id: int, academic_year: str, notes: str | None, user: User):
+    """Move a passed shared-preparatory student into one active scientific department."""
+    from ..models import StudentDepartmentHistory
+    student = repository.get(db, student_id)
+    if not student:
+        raise StudentServiceError(404, "الطالب غير موجود")
+    if student.academic_stage != "preparatory" or student.department_id is not None:
+        raise StudentServiceError(409, "يجب أن يكون الطالب في الفرقة الإعدادية العامة وغير مرتبط بقسم")
+    if student.student_status != "active":
+        raise StudentServiceError(422, "لا يمكن توزيع طالب حالته ليست مقيدًا")
+    department = db.get(Department, department_id)
+    if not department or not department.is_active:
+        raise StudentServiceError(422, "القسم المختار غير موجود أو غير مفعل")
+    old = student_dict(student)
+    student.academic_stage = "department"
+    student.department_id = department.id
+    if academic_year and academic_year.strip():
+        student.academic_year = academic_year.strip()
+    audit(db, user, "assign_department", "student", student.id, old_value=old,
+          new_value={**student_dict(student), "department_name": department.name},
+          reason=(notes or "توزيع الطالب بعد اجتياز الفرقة الإعدادية"))
+    db.add(StudentDepartmentHistory(student_id=student.id, department_id=department.id,
+        assigned_by=user.id, academic_year=student.academic_year,
+        assignment_type="initial_distribution", notes=notes.strip() if notes else None))
+    db.commit()
+    db.refresh(student)
+    return {**student_dict(student), "department_name": department.name, "message": "تم توزيع الطالب ونقله إلى القسم العلمي بنجاح"}
+
+def department_history(db: Session, student_id: int):
+    from sqlalchemy import select
+    from ..models import StudentDepartmentHistory
+    rows = db.execute(select(StudentDepartmentHistory, Department.name)
+        .join(Department, Department.id == StudentDepartmentHistory.department_id)
+        .where(StudentDepartmentHistory.student_id == student_id)
+        .order_by(StudentDepartmentHistory.assigned_at.desc())).all()
+    return [{"id": h.id, "department_id": h.department_id, "department_name": name,
+        "academic_year": h.academic_year, "assignment_type": h.assignment_type,
+        "notes": h.notes, "assigned_at": h.assigned_at, "assigned_by": h.assigned_by}
+        for h, name in rows]
