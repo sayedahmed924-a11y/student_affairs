@@ -336,7 +336,10 @@ def academic_summary(department_id: int | None = None, db: Session = Depends(get
     if department_id is not None:
         base = base.where(Student.department_id == department_id)
     total = db.scalar(base) or 0
-    prep = db.scalar(select(func.count(Student.id)).where(Student.academic_stage == "preparatory")) or 0
+    prep_stmt = select(func.count(Student.id)).where(Student.academic_stage == "preparatory")
+    if department_id is not None:
+        prep_stmt = prep_stmt.where(Student.department_id == department_id)
+    prep = db.scalar(prep_stmt) or 0
     grouped = db.execute(select(Department.id, Department.name, func.count(Student.id))
         .outerjoin(Student, Student.department_id == Department.id)
         .group_by(Department.id, Department.name).order_by(Department.name)).all()
