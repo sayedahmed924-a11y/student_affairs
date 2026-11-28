@@ -26,11 +26,11 @@ def test_preparatory_student_is_not_a_department(distribution_db):
 def test_distribution_moves_student_and_keeps_history(distribution_db):
     db,admin,registrar,dep=distribution_db
     student=create_student(db,StudentCreate(university_number="P-2",full_name="طالب ناجح",academic_stage="preparatory"),admin)
-    result=assign_preparatory_student(db,student["id"],dep.id,"2026-2027","توزيع بعد النجاح",admin)
+    from datetime import date\n    result=assign_preparatory_student(db,student["id"],dep.id,"2026-2027","توزيع بعد النجاح",admin,\n        decision_number="ت/125",decision_date=date(2026,7,1),decision_text="قرار توزيع بعد اجتياز الإعدادي")
     entity=db.get(Student,student["id"])
     history=db.query(StudentDepartmentHistory).filter_by(student_id=entity.id).all()
     assert result["academic_stage"]=="department" and entity.department_id==dep.id
-    assert len(history)==1 and history[0].assignment_type=="initial_distribution"
+    assert len(history)==1 and history[0].assignment_type=="initial_distribution"\n    assert history[0].academic_year=="2026-2027"\n    assert history[0].decision_number=="ت/125"\n    assert history[0].decision_date==date(2026,7,1)\n    assert history[0].decision_text=="قرار توزيع بعد اجتياز الإعدادي"
     with pytest.raises(StudentServiceError):
         assign_preparatory_student(db,student["id"],dep.id,"2026-2027",None,admin)
 def test_distribution_requires_active_student(distribution_db):
