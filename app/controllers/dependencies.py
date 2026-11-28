@@ -30,6 +30,8 @@ def require_admin(user: User = Depends(current_user)):
     return user
 
 def require_registrar(user: User = Depends(current_user)):
-    if user.role not in ("super_admin", "registrar", "staff"):
+    if user.role not in ("super_admin", "registrar"):
         raise HTTPException(status_code=403, detail="ليس لديك صلاحية تنفيذ هذه العملية")
+    if user.role == "registrar" and user.department_id is None:
+        raise HTTPException(status_code=403, detail="حساب الموظف غير مرتبط بقسم؛ تواصل مع مدير النظام")
     return user
