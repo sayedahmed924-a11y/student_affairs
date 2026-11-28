@@ -20,10 +20,11 @@ The application is organized around MVC while retaining FastAPI, SQLAlchemy, Pos
 - Login and user administration use `users_controller.py`, `user_service.py`, and `user_repository.py`.
 - Audit-log browsing uses `audit_controller.py` and `audit_service.py`; audit writing is centralized in `services/audit_writer.py`.
 - Excel preview and atomic commit use `import_controller.py`, `import_service.py`, and `schemas/import_student.py`.
-- `main.py` is the composition root: startup initialization, health check, and router registration.
 - `main.py` now acts as the composition root: application startup, initial admin/department seeding, health endpoint, and router registration.
 - All current feature groups (students, departments, users/login, audit, Excel import) have dedicated controllers and services; student, department, and user persistence use repositories.
-- Existing database schema and records are not modified by this refactor.
+- User accounts now support an optional department assignment. Registrar accounts must be assigned to an active department; their student list, detail, create, update, and Excel-import operations are limited to that department.
+- Viewer accounts are read-only. System administrators retain cross-department access.
+- Run `alembic upgrade head` before starting the upgraded application on an existing database. Back up the database first. The migration adds the nullable user department field and index without deleting existing users.
 
 ## Compatibility policy
 Keep API URLs and response shapes stable. Move one feature group at a time. Do not remove legacy handlers until the replacement has been verified by automated tests. Database changes require explicit migrations.
