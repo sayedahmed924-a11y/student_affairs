@@ -20,6 +20,26 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Compile application
         run: python -m compileall -q app
+      - name: Verify upgrade from legacy database schema
+        env:
+          DATABASE_URL: sqlite:///./migration-test.db
+        run: |
+          python - <<'PY'
+          from sqlalchemy import create_engine, text
+          engine = create_engine("sqlite:///./migration-test.db")
+          with engine.begin() as connection:
+              connection.execute(text("CREATE TABLE departments (id INTEGER PRIMARY KEY)"))
+              connection.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(80) NOT NULL, password_hash VARCHAR(255) NOT NULL, display_name VARCHAR(160) NOT NULL, role VARCHAR(40) NOT NULL, is_active BOOLEAN NOT NULL DEFAULT 1, created_at DATETIME)"))
+          PY
+          alembic upgrade head
+          python - <<'PY'
+          from sqlalchemy import create_engine, inspect
+          inspector = inspect(create_engine("sqlite:///./migration-test.db"))
+          columns = {column["name"] for column in inspector.get_columns("users")}
+          assert "department_id" in columns, "Migration did not add users.department_id"
+          assert "ix_users_department_id" in {index["name"] for index in inspector.get_indexes("users")}
+          print("Legacy database migration verified")
+          PY
       - name: Run access-control tests
         run: pytest -q
       - name: Import application and verify routes
