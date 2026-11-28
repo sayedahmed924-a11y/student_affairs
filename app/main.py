@@ -634,6 +634,7 @@ def add_academic_event(student_id: int, data: AcademicEventCreate,
     student = db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     if data.event_type in ("excuse", "suspension", "warning", "department_transfer") and data.approval_status == "approved" and not (data.decision_number or data.source_reference):
         raise HTTPException(status_code=422, detail="القرار المعتمد يحتاج رقم قرار أو مرجع مستند")
     if data.event_type in ("annual_result", "course_result") and len(data.reason.strip()) < 5:
@@ -700,8 +701,10 @@ def review_academic_event(student_id: int, event_id: int, data: AcademicEventRev
 @app.get("/api/students/{student_id}/academic-events")
 def list_academic_events(student_id: int, db: Session = Depends(get_db),
                          user: User = Depends(current_user)):
-    if not db.get(Student, student_id):
+    student = db.get(Student, student_id)
+    if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     rows = db.scalars(select(AcademicEvent).where(
         AcademicEvent.student_id == student_id).order_by(
         AcademicEvent.event_date.is_(None), AcademicEvent.event_date,
@@ -714,6 +717,7 @@ def academic_statement(student_id: int, as_of: datetime | None = None,
     student = db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     cutoff = as_of or datetime.utcnow()
     dept = db.get(Department, student.department_id) if student.department_id else None
     rows = db.scalars(select(AcademicEvent).where(
@@ -1272,6 +1276,7 @@ def managed_update_student(student_id: int, data: StudentManagedUpdate,
     student = db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     old = managed_student_snapshot(db, student)
     incoming = data.model_dump(exclude={"reason", "source_reference"}, exclude_unset=True)
     merged = {**old, **incoming}
@@ -1293,12 +1298,15 @@ def get_managed_student(student_id: int, db: Session = Depends(get_db), user: Us
     student = db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     return managed_student_snapshot(db, student)
 
 @app.get("/api/students/{student_id}/change-history")
 def student_change_history(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    if not db.get(Student, student_id):
+    student = db.get(Student, student_id)
+    if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     rows = db.scalars(select(AuditLog).where(
         AuditLog.entity_type == "student", AuditLog.entity_id == str(student_id)
     ).order_by(AuditLog.id.desc()).limit(300)).all()
@@ -1312,8 +1320,10 @@ def student_change_history(student_id: int, db: Session = Depends(get_db), user:
 @app.post("/api/students/{student_id}/change-history/{audit_id}/restore")
 def restore_student_version(student_id: int, audit_id: int, data: ArchiveStudentRequest,
                             db: Session = Depends(get_db), user: User = Depends(require_admin)):
-    if not db.get(Student, student_id):
+    student = db.get(Student, student_id)
+    if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     entry = db.scalar(select(AuditLog).where(
         AuditLog.id == audit_id, AuditLog.entity_type == "student",
         AuditLog.entity_id == str(student_id)))
@@ -1393,8 +1403,10 @@ def add_student_finance(student_id: int, data: FinancialRecordCreate,
 
 @app.get("/api/students/{student_id}/finance")
 def list_student_finance(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    if not db.get(Student, student_id):
+    student = db.get(Student, student_id)
+    if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     rows = db.scalars(select(StudentFinancialRecord).where(
         StudentFinancialRecord.student_id == student_id
     ).order_by(StudentFinancialRecord.id.desc())).all()
@@ -1572,8 +1584,10 @@ async def upload_student_document(student_id: int, file: UploadFile = File(...),
 
 @app.get("/api/students/{student_id}/documents")
 def list_student_documents(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    if not db.get(Student, student_id):
+    student = db.get(Student, student_id)
+    if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     rows = db.scalars(select(StudentDocument).where(StudentDocument.student_id == student_id)
                       .order_by(StudentDocument.id.desc())).all()
     return [{"id": x.id, "filename": x.filename, "description": x.description,
