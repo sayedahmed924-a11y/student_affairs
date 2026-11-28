@@ -4,7 +4,9 @@ import json
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, File, UploadFile
-from fastapi.responses import HTMLResponse\nfrom fastapi.staticfiles import StaticFiles\nfrom pathlib import Path
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field, ConfigDict
@@ -14,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import Base, engine, get_db, SessionLocal
-from .models import User, Department, Student, AuditLog, AcademicEvent
+from .models import User, Department, Student, AuditLog, AcademicEvent, DocumentRequest, DocumentApproval, DocumentSequence, IssuedDocument
 from .security import hash_password, verify_password, create_access_token, ALGORITHM
 
 DEPARTMENTS = [
@@ -65,7 +67,8 @@ async def lifespan(app: FastAPI):
         db.commit()
     yield
 
-app = FastAPI(title=settings.app_name, lifespan=lifespan)\napp.mount("/static", StaticFiles(directory=Path(__file__).resolve().parent / "static"), name="static")
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=Path(__file__).resolve().parent / "static"), name="static")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/login")
 
 def current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
@@ -745,6 +748,10 @@ def _document_payload(db: Session, item: DocumentRequest):
         "university_number": student.university_number if student else None,
         "body": item.body, "status": item.status, "created_by": item.created_by,
         "created_at": item.created_at, "submitted_at": item.submitted_at,
+        "approvals": [{"action": a.action, "actor_id": a.actor_id,
+                       "comment": a.comment, "created_at": a.created_at}
+                      for a in db.scalars(select(DocumentApproval).where(
+                          DocumentApproval.request_id == item.id).order_by(DocumentApproval.id)).all()],
         "issued": ({"id": issued.id, "serial_number": issued.serial_number,
                     "issued_at": issued.issued_at, "issued_by": issued.issued_by} if issued else None)
     }
