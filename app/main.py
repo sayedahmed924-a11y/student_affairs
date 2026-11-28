@@ -4,7 +4,7 @@ import json
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, File, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse\nfrom fastapi.staticfiles import StaticFiles\nfrom pathlib import Path
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field, ConfigDict
@@ -65,7 +65,7 @@ async def lifespan(app: FastAPI):
         db.commit()
     yield
 
-app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app = FastAPI(title=settings.app_name, lifespan=lifespan)\napp.mount("/static", StaticFiles(directory=Path(__file__).resolve().parent / "static"), name="static")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/login")
 
 def current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
