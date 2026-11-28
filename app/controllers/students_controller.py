@@ -7,6 +7,7 @@ from ..schemas.student import StudentCreate, StudentUpdate, Stage, StudentStatus
 from ..services.student_service import (list_students, create_student, get_student,
     update_student, StudentServiceError)
 from .dependencies import current_user, require_registrar
+from ..services.student_mapper import student_dict
 
 router = APIRouter()
 
