@@ -325,8 +325,12 @@ class UserUpdate(BaseModel):
 @app.get("/api/users")
 def list_users(db: Session = Depends(get_db), user: User = Depends(require_admin)):
     rows = db.scalars(select(User).order_by(User.id)).all()
+    departments_by_id = {d.id: d.name for d in db.scalars(select(Department)).all()}
     return [{"id": x.id, "username": x.username, "display_name": x.display_name,
-             "role": x.role, "department_id": x.department_id, "department_group": x.department_group, "is_active": x.is_active, "created_at": x.created_at} for x in rows]
+             "role": x.role, "department_id": x.department_id,
+             "department_name": departments_by_id.get(x.department_id),
+             "department_group": x.department_group, "is_active": x.is_active,
+             "created_at": x.created_at} for x in rows]
 
 @app.post("/api/users", status_code=201)
 def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = Depends(require_admin)):
@@ -1637,21 +1641,37 @@ def check_student_duplicates(university_number: str | None = None,
                              national_id: str | None = None,
                              db: Session = Depends(get_db), user: User = Depends(require_registrar)):
     candidates = {}
+    if user.role == "registrar":
+        if user.department_group == "PET_GAS_MINES":
+            allowed_ids = db.scalars(select(Department.id).where(Department.code.in_(PET_GAS_MINES_CODES))).all()
+            scope_filter = Student.department_id.in_(allowed_ids)
+        elif user.department_id:
+            scope_filter = Student.department_id == user.department_id
+        else:
+            raise HTTPException(status_code=403, detail="لم يتم إسناد قسم إلى حسابك")
+    else:
+        scope_filter = None
     if university_number and university_number.strip():
-        rows = db.scalars(select(Student).where(Student.university_number == university_number.strip()).limit(10)).all()
+        stmt = select(Student).where(Student.university_number == university_number.strip())
+        if scope_filter is not None: stmt = stmt.where(scope_filter)
+        rows = db.scalars(stmt.limit(10)).all()
         for row in rows:
             candidates[row.id] = {"id": row.id, "university_number": row.university_number,
                                   "full_name": row.full_name, "match_reason": "تطابق الرقم الجامعي"}
     if national_id and national_id.strip():
-        rows = db.execute(select(Student, StudentProfile).join(
+        stmt = select(Student, StudentProfile).join(
             StudentProfile, StudentProfile.student_id == Student.id
-        ).where(StudentProfile.national_id == national_id.strip()).limit(10)).all()
+        ).where(StudentProfile.national_id == national_id.strip())
+        if scope_filter is not None: stmt = stmt.where(scope_filter)
+        rows = db.execute(stmt.limit(10)).all()
         for student, profile in rows:
             candidates[student.id] = {"id": student.id, "university_number": student.university_number,
                                       "full_name": student.full_name, "match_reason": "تطابق الرقم القومي"}
     if full_name and full_name.strip():
         normalized = " ".join(full_name.split()).lower()
-        rows = db.scalars(select(Student).where(func.lower(Student.full_name) == normalized).limit(10)).all()
+        stmt = select(Student).where(func.lower(Student.full_name) == normalized)
+        if scope_filter is not None: stmt = stmt.where(scope_filter)
+        rows = db.scalars(stmt.limit(10)).all()
         for row in rows:
             candidates.setdefault(row.id, {"id": row.id, "university_number": row.university_number,
                                            "full_name": row.full_name, "match_reason": "تشابه الاسم بالكامل"})
