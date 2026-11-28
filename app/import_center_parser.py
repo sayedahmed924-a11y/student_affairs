@@ -35,7 +35,7 @@ def norm(value):
     if value is None:
         return ""
     value = unicodedata.normalize("NFKC", str(value)).strip().lower()
-    value = re.sub(r"[\\s_\\-ـ]+", " ", value)
+    value = re.sub(r"[\s_\-ـ]+", " ", value)
     return value.strip(" :：")
 
 def json_value(value):
@@ -53,10 +53,10 @@ def infer_department(filename, sheet_title=""):
     return None
 
 def infer_year(filename, title):
-    match = re.search(r"(20\\d{2})\\s*[/_-]\\s*(20\\d{2})", f"{filename} {title}")
+    match = re.search(r"(20\d{2})\s*[/_-]\s*(20\d{2})", f"{filename} {title}")
     if match:
         return f"{match.group(2)}-{match.group(1)}"
-    match = re.search(r"(20\\d{2})", f"{filename} {title}")
+    match = re.search(r"(20\d{2})", f"{filename} {title}")
     return match.group(1) if match else ""
 
 def header_map(row):
