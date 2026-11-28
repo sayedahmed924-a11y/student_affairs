@@ -9,14 +9,14 @@ from openpyxl import load_workbook
 
 
 DEPARTMENT_NAMES = {
-    "بترول": "PET", "البترول": "PET",
-    "مناجم": "MIN", "المناجم": "MIN",
-    "فلزات": "MET", "الفلزات": "MET",
-    "مدني": "CIV", "المدني": "CIV",
-    "طبية": "MED", "الطبية": "MED",
-    "حاسبات": "CMP", "الحاسبات": "CMP",
+    "بترول": "PET", "البترول": "PET", "هندسة البترول": "PET",
+    "مناجم": "MIN", "المناجم": "MIN", "هندسة المناجم": "MIN",
+    "فلزات": "MET", "الفلزات": "MET", "هندسة الفلزات": "MET",
+    "مدني": "CIV", "المدني": "CIV", "الهندسة المدنية": "CIV", "هندسة وادارة التشييد": "CIV",
+    "طبية": "MED", "الطبية": "MED", "الهندسة الطبية": "MED",
+    "حاسبات": "CMP", "الحاسبات": "CMP", "هندسة الحاسبات": "CMP",
     "ميكانيكا قوى": "PWR", "ميكانيكا انتاج": "PRD", "ميكانيكا إنتاج": "PRD",
-    "اتصالات": "COM", "عمارة": "ARC", "غازات": "GAS",
+    "اتصالات": "COM", "هندسة الاتصالات": "COM", "عمارة": "ARC", "الهندسة المعمارية": "ARC", "غازات": "GAS",
 }
 ALIASES = {
     "student_number": {"كود الطالب", "كود الطالب للمصروفات", "الرقم الجامعي", "رقم الطالب", "university_number"},
@@ -87,7 +87,36 @@ def parse_workbook(raw: bytes, filename: str):
             continue
         header_index, mapping = detect_header(rows)
         sheet_dept = infer_department(filename, ws.title)
-        year = infer_year(filename, " ".join(str(x or "") for x in rows[0][:4]))
+        year = infer_year(filename, " ".join(str(x or "") for x in rows[0][:6]))
+        service_header = None
+        for hi, header in enumerate(rows[:8]):
+            normalized = [norm(x) for x in header]
+            service_col = next((i for i, x in enumerate(normalized) if "نوع الخدمة" in x), None)
+            amount_col = next((i for i, x in enumerate(normalized) if ("سعر الخدمة" in x or "المبلغ بالارقام" in x or "المبلغ بالأرقام" in x)), None)
+            if service_col is not None and amount_col is not None:
+                service_header = (hi, service_col, amount_col,
+                    next((i for i, x in enumerate(normalized) if "المبلغ بالحروف" in x), None),
+                    next((i for i, x in enumerate(normalized) if "اسم البنك" in x), None))
+                break
+        if service_header is not None:
+            hi, service_col, amount_col, words_col, bank_col = service_header
+            for row_index in range(hi + 1, len(rows)):
+                values = rows[row_index]
+                if service_col >= len(values) or amount_col >= len(values):
+                    continue
+                service = json_value(values[service_col]) or ""
+                amount = json_value(values[amount_col]) or ""
+                if not service.strip() or not amount.strip():
+                    continue
+                words = json_value(values[words_col]) if words_col is not None and words_col < len(values) else ""
+                bank = json_value(values[bank_col]) if bank_col is not None and bank_col < len(values) else ""
+                output.append({"sheet_name": ws.title, "row_number": row_index + 1,
+                    "record_kind": "fee_catalog", "student_number": "", "student_name": "",
+                    "parsed": {"service_name": service.strip(), "amount_text": amount.strip(),
+                        "amount_words": words or "", "bank_name": bank or "",
+                        "currency": "USD" if "$" in amount else "unspecified",
+                        "academic_year": year}, "raw": [json_value(v) for v in values],
+                    "warnings": ["السعر مستورد كنص من ملف المصدر؛ يلزم اعتماد العملة والقيمة قبل استخدامه في التحصيل."]})
         if header_index is not None:
             for row_index in range(header_index + 1, len(rows)):
                 values = rows[row_index]
