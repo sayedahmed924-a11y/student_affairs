@@ -30,6 +30,7 @@ jobs:
           with engine.begin() as connection:
               connection.execute(text("CREATE TABLE departments (id INTEGER PRIMARY KEY)"))
               connection.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(80) NOT NULL, password_hash VARCHAR(255) NOT NULL, display_name VARCHAR(160) NOT NULL, role VARCHAR(40) NOT NULL, is_active BOOLEAN NOT NULL DEFAULT 1, created_at DATETIME)"))
+              connection.execute(text("CREATE TABLE students (id INTEGER PRIMARY KEY, university_number VARCHAR(50) NOT NULL, full_name VARCHAR(220) NOT NULL, academic_stage VARCHAR(40) NOT NULL, department_id INTEGER, academic_year VARCHAR(20) NOT NULL, student_status VARCHAR(40) NOT NULL, created_at DATETIME, updated_at DATETIME)"))
           PY
           alembic upgrade head
           python - <<'PY'
