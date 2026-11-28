@@ -686,9 +686,9 @@ def academic_statement(student_id: int, as_of: datetime | None = None,
         paragraphs.append(sentence)
 
     latest_gpa = next((e["details"].get("gpa") for e in reversed(events)
-                       if e["details"].get("gpa") is not None), None)
+                       if e["approval_status"] == "approved" and e["details"].get("gpa") is not None), None)
     latest_hours = next((e["details"].get("earned_hours") for e in reversed(events)
-                         if e["details"].get("earned_hours") is not None), None)
+                         if e["approval_status"] == "approved" and e["details"].get("earned_hours") is not None), None)
     current_status = {"active":"مقيد", "suspended":"موقوف القيد", "withdrawn":"منسحب",
                       "graduated":"خريج", "dismissed":"مفصول"}.get(student.student_status, "غير محدد")
     paragraphs.append(
@@ -699,7 +699,8 @@ def academic_statement(student_id: int, as_of: datetime | None = None,
         f"والساعات المجتازة: {latest_hours if latest_hours is not None else 'غير متاحة بالسجل التاريخي'}."
     )
     missing = []
-    if not any(e["event_type"] == "annual_result" for e in events): missing.append("النتائج السنوية")
+    if any(e["approval_status"] in ("pending", "unverified") for e in events): missing.append("وقائع أكاديمية تنتظر المراجعة أو الاعتماد")
+    if not any(e["event_type"] == "annual_result" and e["approval_status"] == "approved" for e in events): missing.append("النتائج السنوية المعتمدة")
     if not any(e["event_type"] == "semester_registration" for e in events): missing.append("التسجيلات الفصلية")
     if latest_gpa is None: missing.append("المعدل التراكمي")
     if latest_hours is None: missing.append("الساعات المجتازة")
