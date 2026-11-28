@@ -92,3 +92,7 @@ docker compose down
 - `viewer`: الاطلاع فقط دون إنشاء أو تعديل سجلات الطلاب.
 
 تغيير كلمة مرور الحساب أو إيقافه متاح لمدير النظام من خلال واجهات الإدارة. لا يمكن إيقاف آخر مدير نظام نشط. يتم تسجيل إنشاء الحسابات وتعديلها في سجل المراجعة.
+
+
+## MVC architecture
+The project is being migrated feature-by-feature into Models, Views, Controllers, Services, Repositories, and Schemas. Student management now uses the MVC flow. See `docs/MVC_ARCHITECTURE.md` for the current boundaries and migration status.
