@@ -898,6 +898,10 @@ def approve_distribution_cycle(cycle_id: int, db: Session = Depends(get_db),
         PreparatoryDistributionQuota.cycle_id == cycle_id)).all()
     if saved_quotas:
         quota_by_department = {q.department_id: q.capacity for q in saved_quotas}
+        active_department_ids = set(db.scalars(select(Department.id).where(Department.is_active.is_(True))).all())
+        if set(quota_by_department) != active_department_ids:
+            raise HTTPException(status_code=422,
+                detail="تغيرت قائمة الأقسام النشطة بعد تحديد السعات؛ حدّث الطاقة الاستيعابية وأعد مراجعة التوزيع")
         actual_counts = {}
         for entry, _student in rows:
             actual_counts[entry.assigned_department_id] = actual_counts.get(entry.assigned_department_id, 0) + 1
