@@ -73,6 +73,6 @@ def export_endpoint(q: str | None = Query(None, max_length=120),
         writer.writerow([safe(row["university_number"]), safe(row["full_name"]), labels.get(row["academic_stage"], row["academic_stage"]),
                          safe(row["department_name"]), safe(row["academic_year"]), labels.get(row["student_status"], row["student_status"]),
                          row["created_at"].strftime("%Y-%m-%d %H:%M") if row["created_at"] else ""])
-    content = "\\ufeff" + output.getvalue()
+    content = "\ufeff" + output.getvalue()
     return Response(content=content, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="students_report.csv"'})
