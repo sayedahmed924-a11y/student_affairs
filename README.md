@@ -96,3 +96,7 @@ docker compose down
 
 ## MVC architecture
 The project is being migrated feature-by-feature into Models, Views, Controllers, Services, Repositories, and Schemas. Student management now uses the MVC flow. See `docs/MVC_ARCHITECTURE.md` for the current boundaries and migration status.
+
+
+### اكتمال نقل الوظائف إلى MVC
+تم فصل إدارة الطلاب والأقسام والمستخدمين وتسجيل الدخول وسجل التدقيق واستيراد Excel إلى Controllers وServices، مع Repositories للطلاب والأقسام والمستخدمين. أصبح `app/main.py` نقطة تجميع وتشغيل للتطبيق. توجد مراجعة آلية لاستيراد التطبيق والتحقق من المسارات في GitHub Actions.
