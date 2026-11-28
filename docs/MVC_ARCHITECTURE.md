@@ -7,7 +7,7 @@ The application is organized around MVC while retaining FastAPI, SQLAlchemy, Pos
 - Views: `app/views/` and `app/static/` — Arabic RTL user interface.
 - Controllers: `app/controllers/` — HTTP routing, authentication dependencies, and response translation.
 - Services: `app/services/` — business rules and use cases independent of HTTP.
-- Repositories: `app/repositories/` — database access and query logic.
+- Repositories: `app/repositories/` — database access and query logic for students, departments, users, audit logs, and bulk imports.
 - Schemas: `app/schemas/` — validated API input contracts.
 
 ## Request flow
