@@ -81,7 +81,7 @@ def update_student(db: Session, student_id: int, data, user: User):
     return student_dict(student)
 
 
-def assign_preparatory_student(db: Session, student_id: int, department_id: int, academic_year: str, notes: str | None, user: User):
+def assign_preparatory_student(db: Session, student_id: int, department_id: int, academic_year: str, notes: str | None, user: User, decision_number: str | None = None, decision_date=None, decision_text: str | None = None):
     """Move a passed shared-preparatory student into one active scientific department."""
     from ..models import StudentDepartmentHistory
     student = repository.get(db, student_id)
@@ -103,8 +103,10 @@ def assign_preparatory_student(db: Session, student_id: int, department_id: int,
           new_value={**student_dict(student), "department_name": department.name},
           reason=(notes or "توزيع الطالب بعد اجتياز الفرقة الإعدادية"))
     db.add(StudentDepartmentHistory(student_id=student.id, department_id=department.id,
-        assigned_by=user.id, academic_year=student.academic_year,
-        assignment_type="initial_distribution", notes=notes.strip() if notes else None))
+        assigned_by=user.id, academic_year=academic_year.strip() if academic_year else student.academic_year,
+        assignment_type="initial_distribution", decision_number=decision_number.strip() if decision_number else None,
+        decision_date=decision_date, decision_text=decision_text.strip() if decision_text else None,
+        notes=notes.strip() if notes else None))
     db.commit()
     db.refresh(student)
     return {**student_dict(student), "department_name": department.name, "message": "تم توزيع الطالب ونقله إلى القسم العلمي بنجاح"}
@@ -118,5 +120,6 @@ def department_history(db: Session, student_id: int):
         .order_by(StudentDepartmentHistory.assigned_at.desc())).all()
     return [{"id": h.id, "department_id": h.department_id, "department_name": name,
         "academic_year": h.academic_year, "assignment_type": h.assignment_type,
-        "notes": h.notes, "assigned_at": h.assigned_at, "assigned_by": h.assigned_by}
+        "decision_number": h.decision_number, "decision_date": h.decision_date,
+        "decision_text": h.decision_text, "notes": h.notes, "assigned_at": h.assigned_at, "assigned_by": h.assigned_by}
         for h, name in rows]
