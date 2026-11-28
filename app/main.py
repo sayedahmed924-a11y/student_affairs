@@ -550,6 +550,8 @@ def add_academic_event(student_id: int, data: AcademicEventCreate,
         raise HTTPException(status_code=422, detail="النتائج تحتاج مرجع كشف أو مستند مصدر")
     if data.event_type in ("annual_result", "course_result") and data.approval_status == "approved" and not data.decision_number.strip():
         raise HTTPException(status_code=422, detail="لا تعتمد نتيجة رسميًا دون رقم قرار أو محضر اعتماد")
+    if data.approval_status == "approved" and user.role != "super_admin":
+        raise HTTPException(status_code=403, detail="اعتماد الوقائع الأكاديمية من اختصاص مدير النظام");
     key = _event_dedup_key(student_id, data)
     existing = db.scalar(select(AcademicEvent).where(
         AcademicEvent.student_id == student_id, AcademicEvent.dedup_key == key))
@@ -575,6 +577,33 @@ def add_academic_event(student_id: int, data: AcademicEventCreate,
         db.rollback()
         raise HTTPException(status_code=409, detail="تعارض أثناء تسجيل الواقعة؛ أعد تحميل السجل")
     return {"duplicate": False, "event": _event_payload(event), "message": "تم تسجيل الواقعة"}
+
+
+class AcademicEventReview(BaseModel):
+    approval_status: Literal["approved", "rejected"]
+    reason: str = Field(min_length=5, max_length=2000)
+
+@app.post("/api/students/{student_id}/academic-events/{event_id}/review")
+def review_academic_event(student_id: int, event_id: int, data: AcademicEventReview,
+                          db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    event = db.scalar(select(AcademicEvent).where(
+        AcademicEvent.id == event_id, AcademicEvent.student_id == student_id))
+    if not event:
+        raise HTTPException(status_code=404, detail="الواقعة الأكاديمية غير موجودة")
+    if event.approval_status == "rejected":
+        raise HTTPException(status_code=409, detail="لا يمكن اعتماد واقعة مرفوضة؛ أضف واقعة جديدة موثقة")
+    if data.approval_status == "approved":
+        if event.event_type in ("annual_result", "course_result") and not event.decision_number.strip():
+            raise HTTPException(status_code=422, detail="لا يمكن اعتماد النتيجة دون رقم قرار أو محضر اعتماد")
+        if event.event_type in ("annual_result", "course_result") and not (event.source_reference.strip() or event.source_file.strip()):
+            raise HTTPException(status_code=422, detail="لا يمكن اعتماد النتيجة دون مصدر موثق")
+    old = {"approval_status": event.approval_status}
+    event.approval_status = data.approval_status
+    audit(db, user, "review", "academic_event", event.id, old,
+          {"approval_status": event.approval_status}, data.reason.strip())
+    db.commit()
+    db.refresh(event)
+    return {"event": _event_payload(event), "message": "تم تسجيل قرار المراجعة في سجل التدقيق"}
 
 @app.get("/api/students/{student_id}/academic-events")
 def list_academic_events(student_id: int, db: Session = Depends(get_db),
