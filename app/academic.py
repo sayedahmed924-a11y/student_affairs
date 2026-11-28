@@ -2,12 +2,17 @@ from datetime import date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field
 from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
+from io import BytesIO
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
 
 from .config import settings
 from .database import Base, get_db
@@ -330,24 +335,84 @@ def student_warnings(student_id: int, db: Session = Depends(get_db), user: User 
         "decision_number": w.decision_number, "status": w.status} for w in rows]
 
 
+def filtered_student_report(db: Session, stage: str | None = None, department_id: int | None = None,
+                           academic_year: str | None = None, status: str | None = None):
+    stmt = select(Student, Department.name).outerjoin(Department, Department.id == Student.department_id)
+    if stage:
+        stmt = stmt.where(Student.academic_stage == stage)
+    if department_id is not None:
+        stmt = stmt.where(Student.department_id == department_id)
+    if academic_year:
+        stmt = stmt.where(Student.academic_year == academic_year)
+    if status:
+        stmt = stmt.where(Student.student_status == status)
+    return db.execute(stmt.order_by(Student.full_name, Student.university_number)).all()
+
+
+@router.get("/reports/students")
+def student_report(stage: Literal["preparatory", "department"] | None = None,
+    department_id: int | None = None, academic_year: str | None = Query(default=None, max_length=20),
+    status: Literal["active", "suspended", "withdrawn", "graduated", "dismissed"] | None = None,
+    db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = filtered_student_report(db, stage, department_id, academic_year, status)
+    return {"count": len(rows), "filters": {"stage": stage, "department_id": department_id,
+        "academic_year": academic_year, "status": status}, "generated_at": datetime.utcnow(),
+        "items": [{"id": s.id, "university_number": s.university_number, "full_name": s.full_name,
+            "academic_stage": s.academic_stage, "department_name": dep_name,
+            "academic_year": s.academic_year, "student_status": s.student_status} for s, dep_name in rows]}
+
+
+@router.get("/reports/students.xlsx")
+def export_student_report(stage: Literal["preparatory", "department"] | None = None,
+    department_id: int | None = None, academic_year: str | None = Query(default=None, max_length=20),
+    status: Literal["active", "suspended", "withdrawn", "graduated", "dismissed"] | None = None,
+    db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = filtered_student_report(db, stage, department_id, academic_year, status)
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "تقرير الطلاب"
+    sheet.sheet_view.rightToLeft = True
+    sheet.append(["الرقم الجامعي", "اسم الطالب", "المرحلة", "القسم", "العام الدراسي", "الحالة"])
+    for student, department_name in rows:
+        sheet.append([student.university_number, student.full_name,
+            "إعدادي" if student.academic_stage == "preparatory" else "قسم",
+            department_name or "—", student.academic_year or "—", student.student_status])
+    for cell in sheet[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="123B5D")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(horizontal="right", vertical="center")
+    widths = [20, 38, 16, 24, 18, 18]
+    for index, width in enumerate(widths, 1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    filename = "student-affairs-report.xlsx"
+    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"; filename*=UTF-8\'\'{filename}'})
+
+
 @router.get("/reports/summary")
 def academic_summary(department_id: int | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    base = select(func.count(Student.id))
+    grouped_stmt = select(Department.id, Department.name, func.count(Student.id)).outerjoin(
+        Student, (Student.department_id == Department.id) & (Student.academic_stage == "department"))
     if department_id is not None:
-        base = base.where(Student.department_id == department_id)
-    total = db.scalar(base) or 0
-    prep_stmt = select(func.count(Student.id)).where(Student.academic_stage == "preparatory")
+        grouped_stmt = grouped_stmt.where(Department.id == department_id)
+    grouped = db.execute(grouped_stmt.group_by(Department.id, Department.name).order_by(Department.name)).all()
+    department_total = sum(int(row[2]) for row in grouped)
+    prep = db.scalar(select(func.count(Student.id)).where(Student.academic_stage == "preparatory")) or 0
+    total = prep + department_total if department_id is None else department_total
+    status_stmt = select(Student.student_status, func.count(Student.id))
     if department_id is not None:
-        prep_stmt = prep_stmt.where(Student.department_id == department_id)
-    prep = db.scalar(prep_stmt) or 0
-    grouped = db.execute(select(Department.id, Department.name, func.count(Student.id))
-        .outerjoin(Student, Student.department_id == Department.id)
-        .group_by(Department.id, Department.name).order_by(Department.name)).all()
-    if department_id is not None:
-        grouped = [row for row in grouped if row[0] == department_id]
-    statuses = db.execute(select(Student.student_status, func.count(Student.id)).group_by(Student.student_status)).all()
-    return {"total_students": total, "preparatory_students": prep,
-        "department_students": sum(int(x[2]) for x in grouped),
+        status_stmt = status_stmt.where(Student.department_id == department_id)
+    statuses = db.execute(status_stmt.group_by(Student.student_status)).all()
+    return {"total_students": total, "preparatory_students": prep if department_id is None else 0,
+        "department_students": department_total,
         "departments": [{"department_id": x[0], "department_name": x[1], "students": x[2]} for x in grouped],
         "statuses": [{"status": x[0], "count": x[1]} for x in statuses],
         "generated_at": datetime.utcnow()}
