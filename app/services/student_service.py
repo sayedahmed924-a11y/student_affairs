@@ -67,8 +67,11 @@ def update_student(db: Session, student_id: int, data, user: User):
     if not changes:
         raise StudentServiceError(400, "لا توجد بيانات للتعديل")
     target_department = changes.get("department_id", student.department_id)
+    target_stage = changes.get("academic_stage", student.academic_stage)
+    if target_department != student.department_id or target_stage != student.academic_stage:
+        raise StudentServiceError(409, "تغيير المرحلة أو القسم يتم فقط من خلال إجراء توزيع الطلاب المعتمد")
     _ensure_department_scope(user, target_department)
-    validate_department(db, changes.get("academic_stage", student.academic_stage), target_department)
+    validate_department(db, target_stage, target_department)
     old = student_dict(student)
     for key, value in changes.items():
         setattr(student, key, value.strip() if isinstance(value, str) else value)
