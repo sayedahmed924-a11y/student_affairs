@@ -7,14 +7,16 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Query, File, UploadFi
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import select, or_, func
+from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import Base, engine, get_db, SessionLocal
 from .models import User, Department, Student, AuditLog
-from .security import hash_password, verify_password, create_access_token, ALGORITHM
+from .security import hash_password, verify_password, create_access_token
+from .controllers.dependencies import current_user, require_admin, require_registrar, audit, student_dict
+from .controllers.students_controller import router as students_router
 
 DEPARTMENTS = [
     ("مدني", "CIV"), ("طبية", "MED"), ("حاسبات", "CMP"),
@@ -67,53 +69,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/login")
 
-def current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
-    try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
-        username = payload.get("sub")
-    except JWTError:
-        raise HTTPException(status_code=401, detail="جلسة غير صالحة")
-    if not username:
-        raise HTTPException(status_code=401, detail="جلسة غير صالحة")
-    user = db.scalar(select(User).where(User.username == username, User.is_active.is_(True)))
-    if not user:
-        raise HTTPException(status_code=401, detail="المستخدم غير موجود أو موقوف")
-    return user
-
-def require_admin(user: User = Depends(current_user)):
-    if user.role != "super_admin":
-        raise HTTPException(status_code=403, detail="هذه العملية متاحة لمدير النظام فقط")
-    return user
-
-def require_registrar(user: User = Depends(current_user)):
-    if user.role not in ("super_admin", "registrar", "staff"):
-        raise HTTPException(status_code=403, detail="ليس لديك صلاحية تنفيذ هذه العملية")
-    return user
-
-def audit(db: Session, user: User, action: str, entity_type: str, entity_id: str,
-          old_value=None, new_value=None, reason=None):
-    db.add(AuditLog(user_id=user.id, action=action, entity_type=entity_type,
-                    entity_id=str(entity_id),
-                    old_value=json.dumps(old_value, ensure_ascii=False, default=str) if old_value is not None else None,
-                    new_value=json.dumps(new_value, ensure_ascii=False, default=str) if new_value is not None else None,
-                    reason=reason))
-
-def student_dict(s: Student):
-    return {"id": s.id, "university_number": s.university_number, "full_name": s.full_name,
-            "academic_stage": s.academic_stage, "department_id": s.department_id,
-            "academic_year": s.academic_year, "student_status": s.student_status,
-            "created_at": s.created_at, "updated_at": s.updated_at}
-
-def validate_student_department(db: Session, stage: str, department_id: int | None):
-    if stage == "preparatory" and department_id is not None:
-        raise HTTPException(status_code=422, detail="الفرقة الإعدادية مرحلة عامة ولا ترتبط بقسم")
-    if stage == "department":
-        if department_id is None:
-            raise HTTPException(status_code=422, detail="يجب اختيار القسم للطالب بعد الإعدادي")
-        department = db.get(Department, department_id)
-        if not department or not department.is_active:
-            raise HTTPException(status_code=422, detail="القسم غير موجود أو غير مفعل")
-
 @app.get("/health")
 def health():
     return {"status": "ok", "application": settings.app_name}
@@ -165,74 +120,6 @@ def update_department(department_id: int, data: DepartmentUpdate, db: Session = 
         raise HTTPException(status_code=409, detail="اسم القسم مستخدم بالفعل")
     return {"id": department.id, "name": department.name, "is_active": department.is_active}
 
-@app.get("/api/students")
-def list_students(q: str | None = Query(default=None, max_length=120),
-                  stage: Stage | None = None, status: StudentStatus | None = None,
-                  department_id: int | None = None,
-                  page: int = Query(default=1, ge=1), page_size: int = Query(default=25, ge=1, le=100),
-                  db: Session = Depends(get_db), user: User = Depends(current_user)):
-    stmt = select(Student)
-    count_stmt = select(func.count(Student.id))
-    filters = []
-    if q and q.strip():
-        term = f"%{q.strip()}%"
-        filters.append(or_(Student.full_name.ilike(term), Student.university_number.ilike(term)))
-    if stage: filters.append(Student.academic_stage == stage)
-    if status: filters.append(Student.student_status == status)
-    if department_id: filters.append(Student.department_id == department_id)
-    if filters:
-        stmt = stmt.where(*filters)
-        count_stmt = count_stmt.where(*filters)
-    total = db.scalar(count_stmt) or 0
-    rows = db.scalars(stmt.order_by(Student.id.desc()).offset((page-1)*page_size).limit(page_size)).all()
-    return {"items": [student_dict(s) for s in rows], "total": total, "page": page, "page_size": page_size}
-
-@app.post("/api/students", status_code=201)
-def create_student(data: StudentCreate, db: Session = Depends(get_db), user: User = Depends(require_registrar)):
-    number = data.university_number.strip()
-    name = data.full_name.strip()
-    if not number or not name:
-        raise HTTPException(status_code=422, detail="الرقم الجامعي والاسم مطلوبان")
-    validate_student_department(db, data.academic_stage, data.department_id)
-    if db.scalar(select(Student).where(Student.university_number == number)):
-        raise HTTPException(status_code=409, detail="الرقم الجامعي مسجل لطالب آخر")
-    student = Student(university_number=number, full_name=name, academic_stage=data.academic_stage,
-                      department_id=data.department_id, academic_year=data.academic_year.strip(),
-                      student_status=data.student_status)
-    db.add(student)
-    try:
-        db.flush()
-        audit(db, user, "create", "student", student.id, new_value=student_dict(student))
-        db.commit()
-        db.refresh(student)
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="تعذر الحفظ: الرقم الجامعي مكرر")
-    return student_dict(student)
-
-@app.get("/api/students/{student_id}")
-def get_student(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    student = db.get(Student, student_id)
-    if not student: raise HTTPException(status_code=404, detail="الطالب غير موجود")
-    return student_dict(student)
-
-@app.put("/api/students/{student_id}")
-def update_student(student_id: int, data: StudentUpdate, db: Session = Depends(get_db), user: User = Depends(require_registrar)):
-    student = db.get(Student, student_id)
-    if not student: raise HTTPException(status_code=404, detail="الطالب غير موجود")
-    changes = data.model_dump(exclude_unset=True)
-    if not changes: raise HTTPException(status_code=400, detail="لا توجد بيانات للتعديل")
-    next_stage = changes.get("academic_stage", student.academic_stage)
-    next_department = changes.get("department_id", student.department_id)
-    validate_student_department(db, next_stage, next_department)
-    old = student_dict(student)
-    for key, value in changes.items():
-        if isinstance(value, str): value = value.strip()
-        setattr(student, key, value)
-    audit(db, user, "update", "student", student.id, old, student_dict(student))
-    db.commit()
-    db.refresh(student)
-    return student_dict(student)
 
 @app.get("/api/audit")
 def list_audit(limit: int = Query(default=50, ge=1, le=200),
@@ -433,3 +320,4 @@ def commit_student_import(batch: ImportBatch, db: Session = Depends(get_db), use
 from .controllers.pages import router as pages_router
 
 app.include_router(pages_router)
+app.include_router(students_router)
