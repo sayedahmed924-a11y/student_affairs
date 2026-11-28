@@ -16,6 +16,7 @@ from .config import settings
 from .database import Base, engine, get_db, SessionLocal
 from .models import User, Department, Student, AuditLog
 from .security import hash_password, verify_password, create_access_token, ALGORITHM
+from .academic import router as academic_router
 
 DEPARTMENTS = [
     ("مدني", "CIV"), ("طبية", "MED"), ("حاسبات", "CMP"),
@@ -66,6 +67,7 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app.include_router(academic_router)
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/login")
 
 def current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
@@ -186,7 +188,16 @@ def list_students(q: str | None = Query(default=None, max_length=120),
         count_stmt = count_stmt.where(*filters)
     total = db.scalar(count_stmt) or 0
     rows = db.scalars(stmt.order_by(Student.id.desc()).offset((page-1)*page_size).limit(page_size)).all()
-    return {"items": [student_dict(s) for s in rows], "total": total, "page": page, "page_size": page_size}
+    department_ids = {s.department_id for s in rows if s.department_id is not None}
+    department_names = {}
+    if department_ids:
+        department_names = {d.id: d.name for d in db.scalars(select(Department).where(Department.id.in_(department_ids))).all()}
+    items = []
+    for student in rows:
+        item = student_dict(student)
+        item["department_name"] = department_names.get(student.department_id)
+        items.append(item)
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 @app.post("/api/students", status_code=201)
 def create_student(data: StudentCreate, db: Session = Depends(get_db), user: User = Depends(require_registrar)):
@@ -225,6 +236,8 @@ def update_student(student_id: int, data: StudentUpdate, db: Session = Depends(g
     if not changes: raise HTTPException(status_code=400, detail="لا توجد بيانات للتعديل")
     next_stage = changes.get("academic_stage", student.academic_stage)
     next_department = changes.get("department_id", student.department_id)
+    if next_stage != student.academic_stage or next_department != student.department_id:
+        raise HTTPException(status_code=409, detail="لا يجوز تغيير المرحلة أو القسم مباشرة؛ استخدم إجراء التوزيع لتسجيل القرار وحفظ تاريخ الانتقال")
     validate_student_department(db, next_stage, next_department)
     old = student_dict(student)
     for key, value in changes.items():
