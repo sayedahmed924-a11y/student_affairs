@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import select, or_, func
+from sqlalchemy import select, or_, func, text, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -26,7 +26,7 @@ DEPARTMENTS = [
     ("مدني", "CIV"), ("طبية", "MED"), ("حاسبات", "CMP"),
     ("ميكانيكا قوى", "PWR"), ("ميكانيكا إنتاج", "PRD"),
     ("اتصالات", "COM"), ("عمارة", "ARC"), ("بترول", "PET"),
-    ("فلزات", "MET"), ("مناجم", "MIN")
+    ("فلزات", "MET"), ("غازات", "GAS"), ("مناجم", "MIN")
 ]
 Stage = Literal["preparatory", "department"]
 StudentStatus = Literal["active", "suspended", "withdrawn", "graduated", "dismissed"]
@@ -59,6 +59,13 @@ class DepartmentUpdate(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    # Lightweight forward-compatible migration for existing installations.
+    with engine.begin() as connection:
+        existing_columns = {column["name"] for column in inspect(engine).get_columns("users")}
+        if "department_id" not in existing_columns:
+            connection.execute(text("ALTER TABLE users ADD COLUMN department_id INTEGER REFERENCES departments(id)"))
+        if "department_group" not in existing_columns:
+            connection.execute(text("ALTER TABLE users ADD COLUMN department_group VARCHAR(40)"))
     with SessionLocal() as db:
         if not db.scalar(select(User).where(User.username == settings.admin_username)):
             db.add(User(username=settings.admin_username,
@@ -111,6 +118,32 @@ def student_dict(s: Student):
             "academic_year": s.academic_year, "student_status": s.student_status,
             "created_at": s.created_at, "updated_at": s.updated_at}
 
+PET_GAS_MINES_CODES = {"PET", "GAS", "MIN"}
+
+def ensure_student_scope(db: Session, user: User, student: Student):
+    if user.role == "super_admin":
+        return
+    if user.role != "registrar":
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية الوصول إلى ملفات الطلاب")
+    if user.department_group == "PET_GAS_MINES":
+        department = db.get(Department, student.department_id) if student.department_id else None
+        if not department or department.code not in PET_GAS_MINES_CODES:
+            raise HTTPException(status_code=403, detail="هذا الملف خارج نطاق قسم البترول والغازات والمناجم")
+        return
+    if not user.department_id or student.department_id != user.department_id:
+        raise HTTPException(status_code=403, detail="لا يمكنك الوصول إلا إلى ملفات القسم المسند إليك")
+
+def ensure_department_scope(user: User, stage: str, department_id: int | None):
+    if user.role == "super_admin":
+        return
+    if user.role != "registrar" or not department_id or stage != "department":
+        raise HTTPException(status_code=403, detail="موظف القسم لا يملك صلاحية تسجيل أو إدارة طلاب خارج قسمه")
+    if user.department_group == "PET_GAS_MINES":
+        # Group assignment is validated against actual department codes below.
+        return
+    if user.department_id != department_id:
+        raise HTTPException(status_code=403, detail="لا يمكنك تسجيل طالب في قسم آخر")
+
 def validate_student_department(db: Session, stage: str, department_id: int | None):
     if stage == "preparatory" and department_id is not None:
         raise HTTPException(status_code=422, detail="الفرقة الإعدادية مرحلة عامة ولا ترتبط بقسم")
@@ -131,11 +164,15 @@ def login(username: str = Form(...), password: str = Form(...), db: Session = De
     if not user or not verify_password(password, user.password_hash):
         raise HTTPException(status_code=401, detail="اسم المستخدم أو كلمة المرور غير صحيحة")
     return {"access_token": create_access_token(user.username), "token_type": "bearer",
-            "display_name": user.display_name, "role": user.role}
+            "display_name": user.display_name, "role": user.role,
+            "department_id": user.department_id, "department_group": user.department_group}
 
 @app.get("/api/me")
 def me(user: User = Depends(current_user)):
-    return {"username": user.username, "display_name": user.display_name, "role": user.role}
+    department = db.get(Department, user.department_id) if user.department_id else None
+    return {"username": user.username, "display_name": user.display_name, "role": user.role,
+            "department_id": user.department_id, "department_name": department.name if department else None,
+            "department_group": user.department_group}
 
 @app.get("/api/departments")
 def departments(db: Session = Depends(get_db), user: User = Depends(current_user)):
@@ -187,6 +224,16 @@ def list_students(q: str | None = Query(default=None, max_length=120),
     if stage: filters.append(Student.academic_stage == stage)
     if status: filters.append(Student.student_status == status)
     if department_id: filters.append(Student.department_id == department_id)
+    if user.role == "registrar":
+        if user.department_group == "PET_GAS_MINES":
+            allowed_ids = db.scalars(select(Department.id).where(Department.code.in_(PET_GAS_MINES_CODES))).all()
+            filters.append(Student.department_id.in_(allowed_ids))
+        elif user.department_id:
+            filters.append(Student.department_id == user.department_id)
+        else:
+            raise HTTPException(status_code=403, detail="لم يتم إسناد قسم إلى حسابك؛ راجع مدير النظام")
+    elif user.role != "super_admin":
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية عرض ملفات الطلاب")
     if filters:
         stmt = stmt.where(*filters)
         count_stmt = count_stmt.where(*filters)
@@ -201,6 +248,10 @@ def create_student(data: StudentCreate, db: Session = Depends(get_db), user: Use
     if not number or not name:
         raise HTTPException(status_code=422, detail="الرقم الجامعي والاسم مطلوبان")
     validate_student_department(db, data.academic_stage, data.department_id)
+    ensure_department_scope(user, data.academic_stage, data.department_id)
+    if user.department_group == "PET_GAS_MINES":
+        dept = db.get(Department, data.department_id) if data.department_id else None
+        if not dept or dept.code not in PET_GAS_MINES_CODES: raise HTTPException(status_code=403, detail="يمكنك التسجيل في البترول والغازات والمناجم فقط")
     if db.scalar(select(Student).where(Student.university_number == number)):
         raise HTTPException(status_code=409, detail="الرقم الجامعي مسجل لطالب آخر")
     student = Student(university_number=number, full_name=name, academic_stage=data.academic_stage,
@@ -221,17 +272,20 @@ def create_student(data: StudentCreate, db: Session = Depends(get_db), user: Use
 def get_student(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
     student = db.get(Student, student_id)
     if not student: raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     return student_dict(student)
 
 @app.put("/api/students/{student_id}")
 def update_student(student_id: int, data: StudentUpdate, db: Session = Depends(get_db), user: User = Depends(require_registrar)):
     student = db.get(Student, student_id)
     if not student: raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     changes = data.model_dump(exclude_unset=True)
     if not changes: raise HTTPException(status_code=400, detail="لا توجد بيانات للتعديل")
     next_stage = changes.get("academic_stage", student.academic_stage)
     next_department = changes.get("department_id", student.department_id)
     validate_student_department(db, next_stage, next_department)
+    ensure_department_scope(user, next_stage, next_department)
     old = student_dict(student)
     for key, value in changes.items():
         if isinstance(value, str): value = value.strip()
@@ -257,26 +311,44 @@ class UserCreate(BaseModel):
     display_name: str = Field(min_length=2, max_length=160)
     password: str = Field(min_length=10, max_length=128)
     role: Literal["super_admin", "registrar", "viewer"] = "viewer"
+    department_id: int | None = None
+    department_group: Literal["PET_GAS_MINES"] | None = None
 
 class UserUpdate(BaseModel):
     display_name: str | None = Field(default=None, min_length=2, max_length=160)
     password: str | None = Field(default=None, min_length=10, max_length=128)
     role: Literal["super_admin", "registrar", "viewer"] | None = None
     is_active: bool | None = None
+    department_id: int | None = None
+    department_group: Literal["PET_GAS_MINES"] | None = None
 
 @app.get("/api/users")
 def list_users(db: Session = Depends(get_db), user: User = Depends(require_admin)):
     rows = db.scalars(select(User).order_by(User.id)).all()
     return [{"id": x.id, "username": x.username, "display_name": x.display_name,
-             "role": x.role, "is_active": x.is_active, "created_at": x.created_at} for x in rows]
+             "role": x.role, "department_id": x.department_id, "department_group": x.department_group, "is_active": x.is_active, "created_at": x.created_at} for x in rows]
 
 @app.post("/api/users", status_code=201)
 def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = Depends(require_admin)):
     username = data.username.strip()
     if db.scalar(select(User).where(User.username == username)):
         raise HTTPException(status_code=409, detail="اسم المستخدم مستخدم بالفعل")
+    if data.role == "registrar":
+        if bool(data.department_id) == bool(data.department_group):
+            raise HTTPException(status_code=422, detail="يجب إسناد قسم واحد أو مجموعة البترول والغازات والمناجم")
+        if data.department_id:
+            dept = db.get(Department, data.department_id)
+            if not dept or not dept.is_active or dept.code in PET_GAS_MINES_CODES:
+                raise HTTPException(status_code=422, detail="القسم غير صالح؛ الأقسام الثلاثة لها إسناد جماعي مستقل")
+            if db.scalar(select(User).where(User.role == "registrar", User.is_active.is_(True), User.department_id == data.department_id)):
+                raise HTTPException(status_code=409, detail="يوجد بالفعل موظف نشط مسند لهذا القسم")
+        if data.department_group and db.scalar(select(User).where(User.role == "registrar", User.is_active.is_(True), User.department_group == data.department_group)):
+            raise HTTPException(status_code=409, detail="يوجد بالفعل موظف نشط مسؤول عن مجموعة البترول والغازات والمناجم")
+    elif data.department_id or data.department_group:
+        raise HTTPException(status_code=422, detail="إسناد القسم متاح لحساب موظف شؤون الطلاب فقط")
     account = User(username=username, display_name=data.display_name.strip(),
-                   password_hash=hash_password(data.password), role=data.role, is_active=True)
+                   password_hash=hash_password(data.password), role=data.role, is_active=True,
+                   department_id=data.department_id, department_group=data.department_group)
     db.add(account)
     try:
         db.flush()
@@ -287,7 +359,7 @@ def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = De
         db.rollback()
         raise HTTPException(status_code=409, detail="اسم المستخدم مستخدم بالفعل")
     return {"id": account.id, "username": account.username, "display_name": account.display_name,
-            "role": account.role, "is_active": account.is_active}
+            "role": account.role, "department_id": account.department_id, "department_group": account.department_group, "is_active": account.is_active}
 
 @app.patch("/api/users/{user_id}")
 def update_user(user_id: int, data: UserUpdate, db: Session = Depends(get_db), user: User = Depends(require_admin)):
@@ -299,19 +371,39 @@ def update_user(user_id: int, data: UserUpdate, db: Session = Depends(get_db), u
         raise HTTPException(status_code=400, detail="لا توجد تغييرات")
     new_role = changes.get("role", account.role)
     new_active = changes.get("is_active", account.is_active)
+    next_department = changes.get("department_id", account.department_id)
+    next_group = changes.get("department_group", account.department_group)
+    if next_department and next_group:
+        raise HTTPException(status_code=422, detail="لا يمكن إسناد قسم ومجموعة في الوقت نفسه")
+    if new_role == "registrar":
+        if not next_department and not next_group:
+            raise HTTPException(status_code=422, detail="موظف شؤون الطلاب يحتاج إلى إسناد قسم")
+        if next_department:
+            dept = db.get(Department, next_department)
+            if not dept or not dept.is_active or dept.code in PET_GAS_MINES_CODES:
+                raise HTTPException(status_code=422, detail="القسم غير صالح لهذا الإسناد")
+            conflict = db.scalar(select(User).where(User.id != account.id, User.role == "registrar",
+                User.is_active.is_(True), User.department_id == next_department))
+            if conflict: raise HTTPException(status_code=409, detail="القسم مسند بالفعل لموظف آخر")
+        if next_group:
+            conflict = db.scalar(select(User).where(User.id != account.id, User.role == "registrar",
+                User.is_active.is_(True), User.department_group == next_group))
+            if conflict: raise HTTPException(status_code=409, detail="المجموعة مسندة بالفعل لموظف آخر")
+    elif next_department or next_group:
+        raise HTTPException(status_code=422, detail="أزل إسناد القسم عند تغيير الدور إلى مدير أو عرض فقط")
     if account.id == user.id and new_active is False:
         raise HTTPException(status_code=400, detail="لا يمكنك إيقاف حسابك الحالي")
     if account.role == "super_admin" and (new_role != "super_admin" or new_active is False):
         active_admins = db.scalar(select(func.count(User.id)).where(User.role == "super_admin", User.is_active.is_(True))) or 0
         if active_admins <= 1:
             raise HTTPException(status_code=409, detail="لا يمكن إيقاف أو تخفيض صلاحية آخر مدير نظام")
-    old = {"display_name": account.display_name, "role": account.role, "is_active": account.is_active}
+    old = {"display_name": account.display_name, "role": account.role, "is_active": account.is_active, "department_id": account.department_id, "department_group": account.department_group}
     password = changes.pop("password", None)
     if password:
         account.password_hash = hash_password(password)
     for key, value in changes.items():
         setattr(account, key, value.strip() if isinstance(value, str) else value)
-    new = {"display_name": account.display_name, "role": account.role, "is_active": account.is_active}
+    new = {"display_name": account.display_name, "role": account.role, "is_active": account.is_active, "department_id": account.department_id, "department_group": account.department_group}
     audit(db, user, "update", "user", account.id, old, new,
           reason="تغيير كلمة المرور" if password else None)
     db.commit()
