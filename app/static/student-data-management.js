@@ -143,7 +143,7 @@
           <div class="field"><label>الساعات المجتازة (تراكمي)</label><input name="earned_hours" type="number" min="0" step="0.5"></div>
           <div class="field"><label>المعدل التراكمي GPA</label><input name="gpa" type="number" min="0" step="0.01"></div>
           <div class="field"><label>مستوى الإنذار</label><select name="level"><option value="">—</option><option>أول</option><option>ثانٍ</option><option>نهائي</option></select></div>
-          <div class="field"><label>حالة الاعتماد</label><select name="approval_status"><option value="unverified">غير متحقق</option><option value="pending">قيد الاعتماد</option><option value="approved">معتمد</option><option value="rejected">مرفوض</option></select></div>
+          <div class="field"><label>حالة الاعتماد</label><select name="approval_status"><option value="unverified">غير متحقق</option><option value="pending">قيد الاعتماد</option>${canReview?'<option value="approved">معتمد</option><option value="rejected">مرفوض</option>':""}</select></div>
           <div class="field"><label>رقم القرار / المحضر</label><input name="decision_number"></div>
           <div class="field"><label>تاريخ القرار</label><input name="decision_date" type="date"></div>
           <div class="field"><label>مرجع المصدر (كشف/قرار)</label><input name="source_reference" required></div>
