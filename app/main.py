@@ -4,7 +4,6 @@ import json
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, File, UploadFile
-from fastapi.responses import HTMLResponse
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field, ConfigDict
@@ -431,49 +430,6 @@ def commit_student_import(batch: ImportBatch, db: Session = Depends(get_db), use
         raise HTTPException(status_code=409, detail="فشل الاستيراد بالكامل بسبب تعارض في البيانات؛ لم يتم حفظ أي صف")
     return {"inserted": len(prepared), "message": "تم اعتماد الاستيراد بالكامل"}
 
-@app.get("/", response_class=HTMLResponse)
-def home():
-    return HTMLResponse("""<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>شؤون الطلاب</title>
-<style>
-*{box-sizing:border-box}body{font-family:Tahoma,Arial;background:#f2f5f9;margin:0;color:#172033}
-main{max-width:1100px;margin:24px auto;padding:16px}.card{background:white;border-radius:14px;padding:20px;margin:12px 0;box-shadow:0 5px 24px #10204010}
-h1,h2{color:#174b70}input,select,button{padding:11px;border:1px solid #ccd5df;border-radius:8px;font:inherit;margin:4px}
-input,select{max-width:100%}button{background:#176b87;color:white;border:0;cursor:pointer}button.secondary{background:#526579}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}.hidden{display:none}
-table{width:100%;border-collapse:collapse;margin-top:12px}td,th{padding:10px;border-bottom:1px solid #e7edf3;text-align:right}
-small,.muted{color:#68788c}#message{font-weight:bold}
-</style><main><section class="card"><h1>نظام شؤون الطلاب</h1><p class="muted">Student Affairs Pro — شبكة محلية</p>
-<form id="login" class="grid"><input name="username" placeholder="اسم المستخدم" value="admin" required>
-<input name="password" type="password" placeholder="كلمة المرور" required><button>دخول</button></form>
-<p id="message"></p></section>
-<section id="workspace" class="hidden">
-<div class="card"><h2>إضافة طالب</h2><form id="studentForm" class="grid">
-<input name="university_number" placeholder="الرقم الجامعي" required>
-<input name="full_name" placeholder="اسم الطالب بالكامل" required>
-<select name="academic_stage"><option value="preparatory">الفرقة الإعدادية</option><option value="department">مرحلة القسم</option></select>
-<select name="department_id" id="department"><option value="">اختر القسم (لطلاب الأقسام)</option></select>
-<input name="academic_year" placeholder="العام الدراسي مثال 2026-2027">
-<select name="student_status"><option value="active">مقيد</option><option value="suspended">موقوف</option><option value="withdrawn">منسحب</option><option value="graduated">خريج</option><option value="dismissed">مفصول</option></select>
-<button>حفظ الطالب</button></form></div>
-<div class="card"><h2>ملفات الطلاب</h2><form id="search" class="grid">
-<input name="q" placeholder="بحث بالاسم أو الرقم الجامعي">
-<select name="stage"><option value="">كل المراحل</option><option value="preparatory">إعدادي</option><option value="department">قسم</option></select>
-<select name="status"><option value="">كل الحالات</option><option value="active">مقيد</option><option value="suspended">موقوف</option><option value="withdrawn">منسحب</option><option value="graduated">خريج</option><option value="dismissed">مفصول</option></select>
-<button class="secondary">بحث</button></form><p id="count" class="muted"></p>
-<div style="overflow:auto"><table><thead><tr><th>الرقم الجامعي</th><th>اسم الطالب</th><th>المرحلة</th><th>العام</th><th>الحالة</th></tr></thead><tbody id="students"></tbody></table></div>
-</div><div class="card"><h2>الأقسام</h2><ul id="departments"></ul></div>
-</section></main><script>
-let token='';const msg=document.getElementById('message'),workspace=document.getElementById('workspace');
-const headers=()=>({Authorization:'Bearer '+token,'Content-Type':'application/json'});
-async function api(url,options={}){const r=await fetch(url,{...options,headers:{...headers(),...(options.headers||{})}});const j=await r.json();if(!r.ok)throw Error(j.detail||'حدث خطأ');return j}
-async function load(){const [ds,ss]=await Promise.all([api('/api/departments'),api('/api/students?page_size=100')]);
-document.getElementById('department').innerHTML='<option value="">اختر القسم (لطلاب الأقسام)</option>'+ds.filter(d=>d.is_active).map(d=>'<option value="'+d.id+'">'+d.name+'</option>').join('');
-document.getElementById('departments').innerHTML=ds.map(d=>'<li>'+d.name+(d.is_active?'':' (موقوف)')+'</li>').join('');render(ss)}
-function render(data){document.getElementById('count').textContent='عدد النتائج: '+data.total;
-document.getElementById('students').innerHTML=data.items.map(s=>'<tr><td>'+esc(s.university_number)+'</td><td>'+esc(s.full_name)+'</td><td>'+(s.academic_stage==='preparatory'?'إعدادي':'قسم')+'</td><td>'+esc(s.academic_year||'')+'</td><td>'+esc(s.student_status)+'</td></tr>').join('')}
-function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-document.getElementById('login').onsubmit=async e=>{e.preventDefault();try{const r=await fetch('/api/login',{method:'POST',body:new FormData(e.target)}),j=await r.json();if(!r.ok)throw Error(j.detail);token=j.access_token;workspace.classList.remove('hidden');msg.textContent='مرحبًا '+j.display_name;await load()}catch(x){msg.textContent=x.message}};
-document.getElementById('studentForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),o=Object.fromEntries(f);o.department_id=o.department_id?Number(o.department_id):null;try{await api('/api/students',{method:'POST',body:JSON.stringify(o)});msg.textContent='تم حفظ الطالب';e.target.reset();await load()}catch(x){msg.textContent=x.message}};
-document.getElementById('search').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),p=new URLSearchParams();for(const [k,v] of f)if(v)p.set(k,v);try{render(await api('/api/students?'+p.toString()))}catch(x){msg.textContent=x.message}};
-</script></html>""")
+from .controllers.pages import router as pages_router
+
+app.include_router(pages_router)
