@@ -3,7 +3,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..models import Department, User
 from ..repositories.department_repository import repository
-from ..controllers.dependencies import audit
+from .audit_writer import audit
 
 class DepartmentServiceError(Exception):
     def __init__(self, status_code: int, detail: str):
