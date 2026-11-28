@@ -4,7 +4,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..models import Student, Department, User
 from ..repositories.student_repository import repository
-from ..controllers.dependencies import audit, student_dict
+from .audit_writer import audit
+from .student_mapper import student_dict
 
 class StudentServiceError(Exception):
     def __init__(self, status_code: int, detail: str):
