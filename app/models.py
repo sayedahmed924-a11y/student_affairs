@@ -45,3 +45,27 @@ class AuditLog(Base):
     new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class AcademicEvent(Base):
+    """Immutable, source-traceable event in a student's academic history."""
+    __tablename__ = "academic_events"
+    __table_args__ = (UniqueConstraint("student_id", "dedup_key", name="uq_student_academic_event_dedup"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), index=True)
+    event_type: Mapped[str] = mapped_column(String(40), index=True)
+    event_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    academic_year: Mapped[str] = mapped_column(String(20), default="")
+    semester: Mapped[str] = mapped_column(String(40), default="")
+    title: Mapped[str] = mapped_column(String(240), default="")
+    details_json: Mapped[str] = mapped_column(Text, default="{}")
+    source_type: Mapped[str] = mapped_column(String(40), default="manual")
+    source_reference: Mapped[str] = mapped_column(String(240), default="")
+    source_file: Mapped[str] = mapped_column(String(240), default="")
+    source_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    decision_number: Mapped[str] = mapped_column(String(100), default="")
+    decision_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    approval_status: Mapped[str] = mapped_column(String(30), default="unverified")
+    dedup_key: Mapped[str] = mapped_column(String(64), default="")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
