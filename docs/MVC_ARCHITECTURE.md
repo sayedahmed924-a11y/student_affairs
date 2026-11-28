@@ -21,7 +21,8 @@ The application is organized around MVC while retaining FastAPI, SQLAlchemy, Pos
 - Audit-log browsing uses `audit_controller.py` and `audit_service.py`; audit writing is centralized in `services/audit_writer.py`.
 - Excel preview and atomic commit use `import_controller.py`, `import_service.py`, and `schemas/import_student.py`.
 - `main.py` is the composition root: startup initialization, health check, and router registration.
-- Other existing endpoint groups remain in `app/main.py` until their own migration, with their URLs and authorization unchanged.
+- `main.py` now acts as the composition root: application startup, initial admin/department seeding, health endpoint, and router registration.
+- All current feature groups (students, departments, users/login, audit, Excel import) have dedicated controllers and services; student, department, and user persistence use repositories.
 - Existing database schema and records are not modified by this refactor.
 
 ## Compatibility policy
