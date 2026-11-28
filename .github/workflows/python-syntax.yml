@@ -1,4 +1,4 @@
-name: Python syntax check
+name: Application syntax checks
 
 on:
   push:
@@ -7,12 +7,16 @@ on:
     branches: ["main"]
 
 jobs:
-  compile:
+  syntax:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Compile application modules
+      - name: Compile Python modules
         run: python -m compileall -q app
+      - name: Extract browser JavaScript
+        run: python -c "import re; from pathlib import Path; html=Path('app/static/index.html').read_text(encoding='utf-8'); match=re.search(r'<script>(.*?)</script>', html, re.S); assert match, 'No application script found'; Path('/tmp/student-affairs.js').write_text(match.group(1), encoding='utf-8')"
+      - name: Check browser JavaScript syntax
+        run: node --check /tmp/student-affairs.js
