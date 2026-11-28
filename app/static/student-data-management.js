@@ -197,7 +197,7 @@
       const f=event.currentTarget, number=f.elements.university_number.value.trim(), name=f.elements.full_name.value.trim();
       try {
         const p=new URLSearchParams({university_number:number,full_name:name});
-        const result=await api("/api/students/duplicate-check?"+p);
+        const result=await api("/api/student-duplicates/check?"+p);
         if(result.has_possible_duplicates) {
           const details=result.matches.map(x=>x.university_number+" — "+x.full_name+" ("+x.match_reason+")").join("\\n");
           if(!confirm("تنبيه: توجد سجلات قد تخص الطالب نفسه:\\n"+details+"\\n\\nهل راجعت البيانات وتريد الاستمرار؟")) return;
