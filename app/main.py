@@ -1171,6 +1171,8 @@ def daily_work_report(date_from: date | None = None, date_to: date | None = None
                       q: str | None = Query(default=None, max_length=120),
                       category: str | None = Query(default=None, max_length=30),
                       db: Session = Depends(get_db), user: User = Depends(current_user)):
+    if user.role not in ("super_admin", "registrar"):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية عرض سجل الأعمال")
     start_dt, end_dt, start, end = _work_period(date_from, date_to)
     actor_scope = user.id if user.role == "registrar" else None
     rows = _work_rows(db, start_dt, end_dt, q.strip() if q and q.strip() else None, category, actor_scope)
@@ -1416,8 +1418,10 @@ def unarchive_student(student_id: int, data: ArchiveStudentRequest,
 @app.post("/api/students/{student_id}/finance", status_code=201)
 def add_student_finance(student_id: int, data: FinancialRecordCreate,
                         db: Session = Depends(get_db), user: User = Depends(require_registrar)):
-    if not db.get(Student, student_id):
+    student = db.get(Student, student_id)
+    if not student:
         raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    ensure_student_scope(db, user, student)
     try:
         amount = float(data.amount.replace(",", ""))
         if amount < 0:
