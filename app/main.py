@@ -1,10 +1,11 @@
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, date, time, timedelta
+from io import BytesIO
 import json
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, File, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from fastapi.security import OAuth2PasswordBearer
@@ -911,3 +912,147 @@ def print_issued_document(issued_id: int, db: Session = Depends(get_db),
     <div class="meta">{student_html}<p>تاريخ الإصدار: {issued.issued_at.strftime('%Y-%m-%d')}</p></div>
     <div class="body">{body}</div><footer><span>نسخة صادرة محفوظة بالنظام</span><span>لا تتضمن هذه النسخة توقيعًا أو ختمًا رسميًا</span></footer></html>"""
 
+
+
+# Daily work dashboard: backed by actual audit records
+WORK_ACTION_LABELS = {
+    "create": "إنشاء", "update": "تعديل", "import": "استيراد",
+    "submit": "إرسال للمراجعة", "approve": "اعتماد", "reject": "رفض",
+    "issue": "إصدار", "delete": "حذف"
+}
+WORK_ENTITY_LABELS = {
+    "student": "ملف طالب", "academic_event": "واقعة أكاديمية",
+    "document_request": "طلب مستند", "issued_document": "مستند صادر",
+    "department": "قسم علمي", "user": "حساب مستخدم",
+    "payment": "عملية مالية"
+}
+
+def _work_period(date_from: date | None, date_to: date | None):
+    today = datetime.utcnow().date()
+    start = date_from or date_to or today
+    end = date_to or date_from or today
+    if start > end:
+        raise HTTPException(status_code=422, detail="تاريخ البداية يجب ألا يتجاوز تاريخ النهاية")
+    if (end - start).days > 366:
+        raise HTTPException(status_code=422, detail="الحد الأقصى للفترة 366 يومًا")
+    return datetime.combine(start, time.min), datetime.combine(end + timedelta(days=1), time.min), start, end
+
+def _work_rows(db: Session, start_dt: datetime, end_dt: datetime, q: str | None = None,
+               category: str | None = None):
+    stmt = (select(AuditLog, User.display_name).outerjoin(User, User.id == AuditLog.user_id)
+            .where(AuditLog.created_at >= start_dt, AuditLog.created_at < end_dt)
+            .order_by(AuditLog.created_at.desc()).limit(5000))
+    logs = db.execute(stmt).all()
+    rows = []
+    for log, actor_name in logs:
+        try: old = json.loads(log.old_value or "{}")
+        except (ValueError, TypeError): old = {}
+        try: new = json.loads(log.new_value or "{}")
+        except (ValueError, TypeError): new = {}
+        student = None
+        if log.entity_type == "student":
+            st = db.get(Student, int(log.entity_id)) if str(log.entity_id).isdigit() else None
+            student = ({"full_name": st.full_name, "university_number": st.university_number} if st else
+                       {"full_name": new.get("full_name") or old.get("full_name"),
+                        "university_number": new.get("university_number") or old.get("university_number")})
+        elif log.entity_type == "academic_event":
+            ev = db.get(AcademicEvent, int(log.entity_id)) if str(log.entity_id).isdigit() else None
+            if ev:
+                st = db.get(Student, ev.student_id)
+                student = {"full_name": st.full_name, "university_number": st.university_number} if st else None
+                new.setdefault("event_title", ev.title)
+        elif log.entity_type == "document_request":
+            req = db.get(DocumentRequest, int(log.entity_id)) if str(log.entity_id).isdigit() else None
+            if req and req.student_id:
+                st = db.get(Student, req.student_id)
+                student = {"full_name": st.full_name, "university_number": st.university_number} if st else None
+            new.setdefault("document_title", req.title if req else new.get("title"))
+        elif log.entity_type == "issued_document":
+            issued = db.scalar(select(IssuedDocument).where(IssuedDocument.serial_number == log.entity_id))
+            if issued and issued.student_id:
+                st = db.get(Student, issued.student_id)
+                student = {"full_name": st.full_name, "university_number": st.university_number} if st else None
+        entity_label = WORK_ENTITY_LABELS.get(log.entity_type, log.entity_type)
+        row = {
+            "id": log.id, "created_at": log.created_at.isoformat(),
+            "employee": actor_name or ("النظام" if log.user_id is None else "مستخدم محذوف"),
+            "user_id": log.user_id, "action": log.action,
+            "action_label": WORK_ACTION_LABELS.get(log.action, log.action),
+            "entity_type": log.entity_type, "entity_label": entity_label,
+            "entity_id": log.entity_id,
+            "description": str(new.get("event_title") or new.get("document_title") or new.get("title")
+                               or new.get("full_name") or log.reason or entity_label),
+            "student_name": student.get("full_name") if student else None,
+            "student_number": student.get("university_number") if student else None,
+            "result": ("تم الإصدار" if log.entity_type == "issued_document" and log.action == "issue"
+                       else "تم التسجيل" if log.action in ("create", "import")
+                       else "تم التحديث" if log.action == "update" else "تمت المعالجة")
+        }
+        if category:
+            allowed = {
+                "documents": ("document_request", "issued_document"),
+                "students": ("student",), "academic": ("academic_event",),
+                "finance": ("payment",), "imports": ("student", "academic_event")
+            }
+            if log.entity_type not in allowed.get(category, (category,)): continue
+            if category == "imports" and log.action != "import": continue
+        if q and q.casefold() not in " ".join(str(v or "") for v in row.values()).casefold(): continue
+        rows.append(row)
+    return rows
+
+@app.get("/api/daily-work")
+def daily_work_report(date_from: date | None = None, date_to: date | None = None,
+                      q: str | None = Query(default=None, max_length=120),
+                      category: str | None = Query(default=None, max_length=30),
+                      db: Session = Depends(get_db), user: User = Depends(current_user)):
+    start_dt, end_dt, start, end = _work_period(date_from, date_to)
+    rows = _work_rows(db, start_dt, end_dt, q.strip() if q and q.strip() else None, category)
+    logs = db.scalars(select(AuditLog).where(
+        AuditLog.created_at >= start_dt, AuditLog.created_at < end_dt)).all()
+    pending = db.scalar(select(func.count(DocumentRequest.id)).where(
+        DocumentRequest.status.in_(("draft", "under_review", "approved")))) or 0
+    overdue = db.scalar(select(func.count(DocumentRequest.id)).where(
+        DocumentRequest.status.in_(("draft", "under_review", "approved")),
+        DocumentRequest.created_at < datetime.utcnow() - timedelta(hours=48))) or 0
+    by_type = {}
+    for x in logs:
+        label = WORK_ENTITY_LABELS.get(x.entity_type, x.entity_type)
+        by_type[label] = by_type.get(label, 0) + 1
+    staff = {}
+    for row in rows: staff[row["employee"]] = staff.get(row["employee"], 0) + 1
+    summary = {
+        "completed_actions": sum(1 for x in logs if not (x.entity_type == "document_request" and x.action == "create")),
+        "issued_documents": sum(1 for x in logs if x.entity_type == "issued_document" and x.action == "issue"),
+        "pending_transactions": pending, "overdue_transactions": overdue,
+        "total_logged_events": len(logs), "by_type": by_type
+    }
+    return {"date_from": start.isoformat(), "date_to": end.isoformat(), "summary": summary,
+            "staff": ([{"employee": k, "actions": v} for k, v in sorted(staff.items(), key=lambda z: z[1], reverse=True)]
+                      if user.role == "super_admin" else []),
+            "items": rows, "truncated": len(rows) >= 5000, "financial_tracking_available": False}
+
+@app.get("/api/daily-work/export.xlsx")
+def export_daily_work(date_from: date | None = None, date_to: date | None = None,
+                      q: str | None = Query(default=None, max_length=120),
+                      db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    from openpyxl import Workbook
+    start_dt, end_dt, start, end = _work_period(date_from, date_to)
+    rows = _work_rows(db, start_dt, end_dt, q.strip() if q and q.strip() else None)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "سجل الأعمال"
+    ws.append(["التاريخ والوقت", "الموظف", "الإجراء", "نوع العملية", "اسم الطالب",
+               "الرقم الجامعي", "الوصف", "النتيجة", "المرجع"])
+    for x in reversed(rows):
+        ws.append([x["created_at"], x["employee"], x["action_label"], x["entity_label"],
+                   x["student_name"], x["student_number"], x["description"], x["result"], x["entity_id"]])
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    for col, width in zip("ABCDEFGHI", [22, 24, 20, 22, 30, 18, 40, 18, 18]):
+        ws.column_dimensions[col].width = width
+    stream = BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    filename = f"daily-work-{start.isoformat()}-{end.isoformat()}.xlsx"
+    return StreamingResponse(stream, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
