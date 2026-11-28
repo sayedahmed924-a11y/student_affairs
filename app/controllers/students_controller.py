@@ -9,7 +9,7 @@ from ..services.student_service import assign_preparatory_student, department_hi
 from ..repositories.student_repository import repository
 from ..services.student_service import (list_students, create_student, get_student,
     update_student, StudentServiceError)
-from .dependencies import current_user, require_registrar
+from .dependencies import current_user, require_registrar, require_admin
 
 router = APIRouter()
 
