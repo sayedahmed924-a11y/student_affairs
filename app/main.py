@@ -17,6 +17,7 @@ from .models import User, Department, Student, AuditLog
 from .security import hash_password, verify_password, create_access_token
 from .controllers.dependencies import current_user, require_admin, require_registrar, audit, student_dict
 from .controllers.students_controller import router as students_router
+from .controllers.departments_controller import router as departments_router
 
 DEPARTMENTS = [
     ("مدني", "CIV"), ("طبية", "MED"), ("حاسبات", "CMP"),
@@ -26,16 +27,6 @@ DEPARTMENTS = [
 ]
 Stage = Literal["preparatory", "department"]
 StudentStatus = Literal["active", "suspended", "withdrawn", "graduated", "dismissed"]
-
-class DepartmentCreate(BaseModel):
-    name: str = Field(min_length=2, max_length=120)
-    code: str = Field(min_length=2, max_length=30)
-    sort_order: int = 0
-
-class DepartmentUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=2, max_length=120)
-    sort_order: int | None = None
-    is_active: bool | None = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -69,42 +60,6 @@ def login(username: str = Form(...), password: str = Form(...), db: Session = De
 @app.get("/api/me")
 def me(user: User = Depends(current_user)):
     return {"username": user.username, "display_name": user.display_name, "role": user.role}
-
-@app.get("/api/departments")
-def departments(db: Session = Depends(get_db), user: User = Depends(current_user)):
-    rows = db.scalars(select(Department).order_by(Department.sort_order, Department.name)).all()
-    return [{"id": d.id, "name": d.name, "code": d.code, "is_active": d.is_active,
-             "sort_order": d.sort_order} for d in rows]
-
-@app.post("/api/departments", status_code=201)
-def create_department(data: DepartmentCreate, db: Session = Depends(get_db), user: User = Depends(require_admin)):
-    department = Department(name=data.name.strip(), code=data.code.strip().upper(), sort_order=data.sort_order)
-    db.add(department)
-    try:
-        db.flush()
-        audit(db, user, "create", "department", department.id, new_value={"name": department.name, "code": department.code})
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="اسم القسم أو رمزه مستخدم بالفعل")
-    return {"id": department.id, "name": department.name, "code": department.code}
-
-@app.patch("/api/departments/{department_id}")
-def update_department(department_id: int, data: DepartmentUpdate, db: Session = Depends(get_db), user: User = Depends(require_admin)):
-    department = db.get(Department, department_id)
-    if not department:
-        raise HTTPException(status_code=404, detail="القسم غير موجود")
-    old = {"name": department.name, "sort_order": department.sort_order, "is_active": department.is_active}
-    for key, value in data.model_dump(exclude_unset=True).items():
-        setattr(department, key, value)
-    audit(db, user, "update", "department", department.id, old, {"name": department.name, "sort_order": department.sort_order, "is_active": department.is_active})
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="اسم القسم مستخدم بالفعل")
-    return {"id": department.id, "name": department.name, "is_active": department.is_active}
-
 
 @app.get("/api/audit")
 def list_audit(limit: int = Query(default=50, ge=1, le=200),
@@ -306,3 +261,4 @@ from .controllers.pages import router as pages_router
 
 app.include_router(pages_router)
 app.include_router(students_router)
+app.include_router(departments_router)
