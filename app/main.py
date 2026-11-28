@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from .config import settings
 from .database import Base, engine, get_db, SessionLocal
-from .models import User, Department, Student, AuditLog, AcademicEvent, DocumentRequest, DocumentApproval, DocumentSequence, IssuedDocument, StudentProfile, StudentFinancialRecord, StudentArchive, StudentDocument
+from .models import User, Department, Student, AuditLog, AcademicEvent, DocumentRequest, DocumentApproval, DocumentSequence, IssuedDocument, StudentProfile, StudentFinancialRecord, StudentArchive, StudentDocument, ExcelImportBatch, ExcelImportRow
 from .security import hash_password, verify_password, create_access_token, ALGORITHM
 
 DEPARTMENTS = [
@@ -1702,3 +1702,184 @@ def check_student_duplicates(university_number: str | None = None,
                                            "full_name": row.full_name, "match_reason": "تشابه الاسم بالكامل"})
     return {"has_possible_duplicates": bool(candidates), "matches": list(candidates.values()),
             "note": "التطابق بالاسم تنبيه للمراجعة وليس إثباتًا أن الطالب هو الشخص نفسه"}
+
+
+# مركز استيراد البيانات متعدد التنسيقات: يحفظ المصدر الأصلي ويستورد الحقول المؤكدة فقط.
+@app.post("/api/import-center/preview")
+async def import_center_preview(file: UploadFile = File(...),
+                                db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    if not file.filename or not file.filename.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=415, detail="ارفع ملف Excel بصيغة .xlsx")
+    raw = await file.read()
+    if not raw or len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="الملف فارغ أو يتجاوز الحد الأقصى 20 ميجابايت")
+    try:
+        from .import_center_parser import parse_workbook
+        parsed_rows = parse_workbook(raw, file.filename)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"تعذر تحليل ملف Excel: {str(exc)[:180]}")
+    if not parsed_rows:
+        raise HTTPException(status_code=422, detail="لم يتم العثور على صفوف بيانات قابلة للمعاينة")
+    batch = ExcelImportBatch(source_filename=file.filename[:240],
+        source_kind="student_register" if any(x["record_kind"] == "student" for x in parsed_rows) else "source_document",
+        total_rows=len(parsed_rows), created_by=user.id)
+    db.add(batch)
+    db.flush()
+    seen = set()
+    result_rows = []
+    for item in parsed_rows:
+        number = item["student_number"]
+        warnings = list(item["warnings"])
+        existing = None
+        if number:
+            existing = db.scalar(select(Student).where(Student.university_number == number))
+            if number in seen:
+                warnings.append("الرقم الجامعي مكرر داخل الملف/الأوراق؛ راجع التكرار قبل الاعتماد")
+            seen.add(number)
+        if item["record_kind"] == "student" and not item["parsed"].get("department_code"):
+            warnings.append("لا يمكن إنشاء ملف طالب قبل تحديد القسم")
+        row = ExcelImportRow(batch_id=batch.id, sheet_name=item["sheet_name"][:160],
+            row_number=item["row_number"], record_kind=item["record_kind"],
+            student_number=number[:50], student_name=item["student_name"][:220],
+            parsed_json=json.dumps(item["parsed"], ensure_ascii=False),
+            raw_json=json.dumps(item["raw"], ensure_ascii=False),
+            warnings_json=json.dumps(warnings, ensure_ascii=False),
+            status="matched" if existing else "pending", student_id=existing.id if existing else None)
+        db.add(row)
+        result_rows.append({"sheet": item["sheet_name"], "row": item["row_number"],
+            "kind": item["record_kind"], "student_number": number,
+            "student_name": item["student_name"], "existing_student": bool(existing),
+            "warnings": warnings, "parsed": item["parsed"]})
+    db.commit()
+    return {"batch_id": batch.id, "filename": batch.source_filename,
+        "total_rows": len(result_rows),
+        "student_rows": sum(x["kind"] == "student" for x in result_rows),
+        "source_only_rows": sum(x["kind"] != "student" for x in result_rows),
+        "matched_students": sum(x["existing_student"] for x in result_rows),
+        "warning_rows": sum(bool(x["warnings"]) for x in result_rows),
+        "rows": result_rows[:500],
+        "note": "هذه معاينة محفوظة في مركز الاستيراد. لم يتم تعديل أي ملف طالب أو حركة مالية."}
+
+
+@app.get("/api/import-center/batches")
+def list_import_batches(db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    batches = db.scalars(select(ExcelImportBatch).order_by(ExcelImportBatch.id.desc()).limit(100)).all()
+    return [{"id": b.id, "filename": b.source_filename, "kind": b.source_kind,
+        "status": b.status, "total_rows": b.total_rows, "created_at": b.created_at,
+        "committed_at": b.committed_at} for b in batches]
+
+
+@app.get("/api/import-center/batches/{batch_id}")
+def import_batch_details(batch_id: int, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    batch = db.get(ExcelImportBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="دفعة الاستيراد غير موجودة")
+    rows = db.scalars(select(ExcelImportRow).where(ExcelImportRow.batch_id == batch_id)
+        .order_by(ExcelImportRow.sheet_name, ExcelImportRow.row_number)).all()
+    return {"id": batch.id, "filename": batch.source_filename, "status": batch.status,
+        "total_rows": batch.total_rows, "rows": [{
+            "id": r.id, "sheet": r.sheet_name, "row": r.row_number,
+            "kind": r.record_kind, "student_number": r.student_number,
+            "student_name": r.student_name, "status": r.status,
+            "warnings": json.loads(r.warnings_json or "[]"),
+            "parsed": json.loads(r.parsed_json or "{}"),
+            "raw": json.loads(r.raw_json or "[]")
+        } for r in rows]}
+
+
+@app.post("/api/import-center/batches/{batch_id}/commit")
+def commit_import_batch(batch_id: int, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    batch = db.get(ExcelImportBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="دفعة الاستيراد غير موجودة")
+    if batch.status == "committed":
+        raise HTTPException(status_code=409, detail="تم اعتماد هذه الدفعة من قبل")
+    rows = db.scalars(select(ExcelImportRow).where(
+        ExcelImportRow.batch_id == batch_id, ExcelImportRow.record_kind == "student"
+    ).order_by(ExcelImportRow.sheet_name, ExcelImportRow.row_number)).all()
+    departments = {d.code: d for d in db.scalars(select(Department)).all()}
+    seen = set()
+    created = updated_profiles = linked = skipped = 0
+    try:
+        for source in rows:
+            data = json.loads(source.parsed_json or "{}")
+            number = (data.get("university_number") or "").strip()
+            name = (data.get("full_name") or "").strip()
+            code = (data.get("department_code") or "").strip().upper()
+            warnings = json.loads(source.warnings_json or "[]")
+            if not number or not name or not code or code not in departments:
+                source.status = "needs_review"
+                skipped += 1
+                continue
+            if number in seen:
+                source.status = "duplicate_in_batch"
+                skipped += 1
+                continue
+            seen.add(number)
+            student = db.scalar(select(Student).where(Student.university_number == number))
+            if student:
+                if student.department_id and student.department_id != departments[code].id:
+                    source.status = "department_conflict"
+                    skipped += 1
+                    continue
+                if not student.department_id:
+                    student.department_id = departments[code].id
+                    student.academic_stage = "department"
+                source.student_id = student.id
+                linked += 1
+            else:
+                student = Student(university_number=number, full_name=name,
+                    academic_stage="department", department_id=departments[code].id,
+                    academic_year=(data.get("academic_year") or "")[:20], student_status="active")
+                db.add(student)
+                db.flush()
+                source.student_id = student.id
+                created += 1
+                audit(db, user, "create", "student", student.id,
+                    new_value={"university_number": number, "full_name": name,
+                        "department_code": code, "academic_year": data.get("academic_year", "")},
+                    reason=f"استيراد من {batch.source_filename} - {source.sheet_name} - صف {source.row_number}")
+            profile = db.scalar(select(StudentProfile).where(StudentProfile.student_id == student.id))
+            if not profile:
+                profile = StudentProfile(student_id=student.id)
+                db.add(profile)
+            changed = False
+            for field, value in (("nationality", data.get("nationality")),
+                                 ("phone", data.get("phone"))):
+                value = (value or "").strip()
+                if value and not getattr(profile, field):
+                    setattr(profile, field, value)
+                    changed = True
+            if changed:
+                updated_profiles += 1
+            # Keep every source row as an unverified historical fact; no GPA/result is auto-approved.
+            details = {"source_data": data, "raw_row": json.loads(source.raw_json or "[]"),
+                "source_kind": "excel_register"}
+            dedup = __import__("hashlib").sha256(
+                f"{batch.id}|{source.sheet_name}|{source.row_number}|{number}".encode("utf-8")
+            ).hexdigest()
+            exists_event = db.scalar(select(AcademicEvent).where(
+                AcademicEvent.student_id == student.id, AcademicEvent.dedup_key == dedup))
+            if not exists_event:
+                db.add(AcademicEvent(student_id=student.id, event_type="source_register_import",
+                    academic_year=(data.get("academic_year") or "")[:20],
+                    title=f"استيراد سجل {data.get('level') or source.sheet_name}"[:240],
+                    details_json=json.dumps(details, ensure_ascii=False),
+                    source_type="excel", source_file=batch.source_filename[:240],
+                    source_row=source.row_number, approval_status="unverified", dedup_key=dedup,
+                    created_by=user.id))
+            source.status = "imported"
+        batch.status = "committed"
+        batch.committed_at = datetime.utcnow()
+        audit(db, user, "import", "excel_import_batch", batch.id,
+            new_value={"filename": batch.source_filename, "created": created,
+                "linked": linked, "skipped": skipped},
+            reason="اعتماد دفعة استيراد Excel")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {"batch_id": batch.id, "created_students": created,
+        "linked_existing": linked, "profiles_enriched": updated_profiles,
+        "skipped_for_review": skipped,
+        "message": "تم حفظ الطلاب والوقائع المصدرية غير المعتمدة. لم يتم تسجيل أي مبلغ كمدفوع تلقائيًا."}
