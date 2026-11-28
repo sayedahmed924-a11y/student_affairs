@@ -69,3 +69,47 @@ class AcademicEvent(Base):
     dedup_key: Mapped[str] = mapped_column(String(64), default="")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class DocumentRequest(Base):
+    """Workflow request; issued content is frozen in IssuedDocument."""
+    __tablename__ = "document_requests"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_type: Mapped[str] = mapped_column(String(60), index=True)
+    title: Mapped[str] = mapped_column(String(240))
+    student_id: Mapped[int | None] = mapped_column(ForeignKey("students.id"), nullable=True, index=True)
+    body: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(30), default="draft", index=True)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+class DocumentApproval(Base):
+    __tablename__ = "document_approvals"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("document_requests.id"), index=True)
+    action: Mapped[str] = mapped_column(String(30))
+    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    comment: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+class DocumentSequence(Base):
+    __tablename__ = "document_sequences"
+    __table_args__ = (UniqueConstraint("document_type", "sequence_year", name="uq_document_sequence_scope"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_type: Mapped[str] = mapped_column(String(60))
+    sequence_year: Mapped[int] = mapped_column(Integer)
+    next_value: Mapped[int] = mapped_column(Integer, default=1)
+
+class IssuedDocument(Base):
+    __tablename__ = "issued_documents"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("document_requests.id"), unique=True, index=True)
+    serial_number: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    document_type: Mapped[str] = mapped_column(String(60), index=True)
+    title: Mapped[str] = mapped_column(String(240))
+    student_id: Mapped[int | None] = mapped_column(ForeignKey("students.id"), nullable=True)
+    snapshot_json: Mapped[str] = mapped_column(Text)
+    issued_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    issued_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
