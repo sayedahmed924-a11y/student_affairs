@@ -189,6 +189,24 @@
       $("sdmImportCommit").disabled=true;importPreview=null;
     }catch(x){$("sdmImportSummary").textContent=x.message;$("sdmImportSummary").className="message error";}
   };
+
+  const originalStudentSubmit = $("studentForm")?.onsubmit;
+  if (originalStudentSubmit) {
+    $("studentForm").onsubmit = async event => {
+      event.preventDefault();
+      const f=event.currentTarget, number=f.elements.university_number.value.trim(), name=f.elements.full_name.value.trim();
+      try {
+        const p=new URLSearchParams({university_number:number,full_name:name});
+        const result=await api("/api/students/duplicate-check?"+p);
+        if(result.has_possible_duplicates) {
+          const details=result.matches.map(x=>x.university_number+" — "+x.full_name+" ("+x.match_reason+")").join("\\n");
+          if(!confirm("تنبيه: توجد سجلات قد تخص الطالب نفسه:\\n"+details+"\\n\\nهل راجعت البيانات وتريد الاستمرار؟")) return;
+        }
+        await originalStudentSubmit.call(f,event);
+      } catch(err) { message("studentMessage",err.message,true); }
+    };
+  }
+
   names.studentDataManagement = "إدارة وتحديث البيانات";
   button.onclick = () => { showView("studentDataManagement"); loadDepartments().catch(e=>msg(e.message,true)); };
 
