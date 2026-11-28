@@ -1838,13 +1838,16 @@ def commit_import_batch(batch_id: int, db: Session = Depends(get_db), user: User
             seen.add(number)
             student = db.scalar(select(Student).where(Student.university_number == number))
             if student:
-                if student.department_id and student.department_id != departments[code].id:
+                # Do not silently promote a preparatory student or reassign an existing student.
+                # Department transfer must pass through the approved distribution workflow.
+                if student.academic_stage != "department" or not student.department_id:
+                    source.status = "stage_transition_review"
+                    skipped += 1
+                    continue
+                if student.department_id != departments[code].id:
                     source.status = "department_conflict"
                     skipped += 1
                     continue
-                if not student.department_id:
-                    student.department_id = departments[code].id
-                    student.academic_stage = "department"
                 source.student_id = student.id
                 linked += 1
             else:
