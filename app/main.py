@@ -1463,3 +1463,31 @@ def download_student_document(student_id: int, document_id: int,
     return Response(content=document.file_data, media_type=document.content_type,
                     headers={"Content-Disposition": f'attachment; filename="{safe_name}"'})
 
+
+
+@app.get("/api/students/duplicate-check")
+def check_student_duplicates(university_number: str | None = None,
+                             full_name: str | None = None,
+                             national_id: str | None = None,
+                             db: Session = Depends(get_db), user: User = Depends(require_registrar)):
+    candidates = {}
+    if university_number and university_number.strip():
+        rows = db.scalars(select(Student).where(Student.university_number == university_number.strip()).limit(10)).all()
+        for row in rows:
+            candidates[row.id] = {"id": row.id, "university_number": row.university_number,
+                                  "full_name": row.full_name, "match_reason": "تطابق الرقم الجامعي"}
+    if national_id and national_id.strip():
+        rows = db.execute(select(Student, StudentProfile).join(
+            StudentProfile, StudentProfile.student_id == Student.id
+        ).where(StudentProfile.national_id == national_id.strip()).limit(10)).all()
+        for student, profile in rows:
+            candidates[student.id] = {"id": student.id, "university_number": student.university_number,
+                                      "full_name": student.full_name, "match_reason": "تطابق الرقم القومي"}
+    if full_name and full_name.strip():
+        normalized = " ".join(full_name.split()).lower()
+        rows = db.scalars(select(Student).where(func.lower(Student.full_name) == normalized).limit(10)).all()
+        for row in rows:
+            candidates.setdefault(row.id, {"id": row.id, "university_number": row.university_number,
+                                           "full_name": row.full_name, "match_reason": "تشابه الاسم بالكامل"})
+    return {"has_possible_duplicates": bool(candidates), "matches": list(candidates.values()),
+            "note": "التطابق بالاسم تنبيه للمراجعة وليس إثباتًا أن الطالب هو الشخص نفسه"}
