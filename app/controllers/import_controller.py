@@ -17,5 +17,5 @@ async def preview_endpoint(file: UploadFile = File(...), user: User = Depends(re
     return _run(preview_student_import, file.filename, await file.read())
 
 @router.post("/api/students/import/commit")
-def commit_endpoint(batch: ImportBatch, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def commit_endpoint(batch: ImportBatch, db: Session = Depends(get_db), user: User = Depends(require_registrar)):
     return _run(commit_student_import, batch, db, user)
