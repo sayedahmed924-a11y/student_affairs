@@ -1051,6 +1051,10 @@ def print_issued_document(issued_id: int, db: Session = Depends(get_db),
     if not issued: raise HTTPException(status_code=404, detail="المستند الصادر غير موجود")
     snap = json.loads(issued.snapshot_json)
     student = snap.get("student") or {}
+    if student.get("id"):
+        linked_student = db.get(Student, student["id"])
+        if linked_student: ensure_student_scope(db, user, linked_student)
+        elif user.role != "super_admin": raise HTTPException(status_code=403, detail="ليس لديك صلاحية عرض هذا المستند")
     def safe(value):
         return (str(value or "").replace("&", "&amp;").replace("<", "&lt;")
                 .replace(">", "&gt;").replace('"', "&quot;"))
@@ -1098,10 +1102,12 @@ def _work_period(date_from: date | None, date_to: date | None):
     return start_utc, end_utc, start, end
 
 def _work_rows(db: Session, start_dt: datetime, end_dt: datetime, q: str | None = None,
-               category: str | None = None):
+               category: str | None = None, actor_id: int | None = None):
     stmt = (select(AuditLog, User.display_name).outerjoin(User, User.id == AuditLog.user_id)
-            .where(AuditLog.created_at >= start_dt, AuditLog.created_at < end_dt)
-            .order_by(AuditLog.created_at.desc()).limit(5000))
+            .where(AuditLog.created_at >= start_dt, AuditLog.created_at < end_dt))
+    if actor_id is not None:
+        stmt = stmt.where(AuditLog.user_id == actor_id)
+    stmt = stmt.order_by(AuditLog.created_at.desc()).limit(5000)
     logs = db.execute(stmt).all()
     rows = []
     for log, actor_name in logs:
@@ -1166,9 +1172,12 @@ def daily_work_report(date_from: date | None = None, date_to: date | None = None
                       category: str | None = Query(default=None, max_length=30),
                       db: Session = Depends(get_db), user: User = Depends(current_user)):
     start_dt, end_dt, start, end = _work_period(date_from, date_to)
-    rows = _work_rows(db, start_dt, end_dt, q.strip() if q and q.strip() else None, category)
-    logs = db.scalars(select(AuditLog).where(
-        AuditLog.created_at >= start_dt, AuditLog.created_at < end_dt)).all()
+    actor_scope = user.id if user.role == "registrar" else None
+    rows = _work_rows(db, start_dt, end_dt, q.strip() if q and q.strip() else None, category, actor_scope)
+    log_stmt = select(AuditLog).where(AuditLog.created_at >= start_dt, AuditLog.created_at < end_dt)
+    if actor_scope is not None:
+        log_stmt = log_stmt.where(AuditLog.user_id == actor_scope)
+    logs = db.scalars(log_stmt).all()
     pending = db.scalar(select(func.count(DocumentRequest.id)).where(
         DocumentRequest.status.in_(("draft", "under_review", "approved")))) or 0
     overdue = db.scalar(select(func.count(DocumentRequest.id)).where(
