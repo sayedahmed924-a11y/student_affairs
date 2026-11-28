@@ -20,5 +20,6 @@ jobs:
       - name: Check Python syntax
         run: python -m compileall -q app
       - name: Check JavaScript syntax
-        run: node --check app/static/student-data-management.js
-        run: node --check app/static/academic-history.js
+        run: |
+          node --check app/static/student-data-management.js
+          node --check app/static/academic-history.js
