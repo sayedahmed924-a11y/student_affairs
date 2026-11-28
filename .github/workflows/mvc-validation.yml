@@ -53,7 +53,7 @@ jobs:
               "/api/departments", "/api/departments/{department_id}",
               "/api/users", "/api/users/{user_id}", "/api/audit",
               "/api/students/import/preview", "/api/students/import/commit",
-              "/api/reports/summary", "/api/reports/students", "/api/reports/export.csv",
+              "/api/reports/summary", "/api/reports/students", "/api/reports/export.csv", "/api/finance/summary", "/api/finance/charges", "/api/finance/payments", "/api/finance/receipts/{receipt_number}",
           }
           missing = required - routes
           assert not missing, f"Missing MVC routes: {sorted(missing)}"
