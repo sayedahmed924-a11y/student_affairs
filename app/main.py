@@ -1178,11 +1178,16 @@ def daily_work_report(date_from: date | None = None, date_to: date | None = None
     if actor_scope is not None:
         log_stmt = log_stmt.where(AuditLog.user_id == actor_scope)
     logs = db.scalars(log_stmt).all()
-    pending = db.scalar(select(func.count(DocumentRequest.id)).where(
-        DocumentRequest.status.in_(("draft", "under_review", "approved")))) or 0
-    overdue = db.scalar(select(func.count(DocumentRequest.id)).where(
+    pending_stmt = select(func.count(DocumentRequest.id)).where(
+        DocumentRequest.status.in_(("draft", "under_review", "approved")))
+    overdue_stmt = select(func.count(DocumentRequest.id)).where(
         DocumentRequest.status.in_(("draft", "under_review", "approved")),
-        DocumentRequest.created_at < datetime.utcnow() - timedelta(hours=48))) or 0
+        DocumentRequest.created_at < datetime.utcnow() - timedelta(hours=48))
+    if actor_scope is not None:
+        pending_stmt = pending_stmt.where(DocumentRequest.created_by == actor_scope)
+        overdue_stmt = overdue_stmt.where(DocumentRequest.created_by == actor_scope)
+    pending = db.scalar(pending_stmt) or 0
+    overdue = db.scalar(overdue_stmt) or 0
     by_type = {}
     for x in logs:
         label = WORK_ENTITY_LABELS.get(x.entity_type, x.entity_type)
@@ -1311,6 +1316,11 @@ def managed_update_student(student_id: int, data: StudentManagedUpdate,
     incoming = data.model_dump(exclude={"reason", "source_reference"}, exclude_unset=True)
     merged = {**old, **incoming}
     validate_student_department(db, merged["academic_stage"], merged["department_id"])
+    ensure_department_scope(user, merged["academic_stage"], merged["department_id"])
+    if user.department_group == "PET_GAS_MINES":
+        target_department = db.get(Department, merged["department_id"]) if merged["department_id"] else None
+        if not target_department or target_department.code not in PET_GAS_MINES_CODES:
+            raise HTTPException(status_code=403, detail="يمكنك إدارة طلاب البترول والغازات والمناجم فقط")
     if merged["email"] and "@" not in merged["email"]:
         raise HTTPException(status_code=422, detail="البريد الإلكتروني غير صحيح")
     if merged == old:
