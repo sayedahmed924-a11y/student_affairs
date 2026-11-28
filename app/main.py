@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, date, time, timedelta
+from datetime import datetime, date, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 from io import BytesIO
 import json
 from typing import Literal
@@ -928,14 +929,19 @@ WORK_ENTITY_LABELS = {
 }
 
 def _work_period(date_from: date | None, date_to: date | None):
-    today = datetime.utcnow().date()
+    local_tz = ZoneInfo("Africa/Cairo")
+    today = datetime.now(local_tz).date()
     start = date_from or date_to or today
     end = date_to or date_from or today
     if start > end:
         raise HTTPException(status_code=422, detail="تاريخ البداية يجب ألا يتجاوز تاريخ النهاية")
     if (end - start).days > 366:
         raise HTTPException(status_code=422, detail="الحد الأقصى للفترة 366 يومًا")
-    return datetime.combine(start, time.min), datetime.combine(end + timedelta(days=1), time.min), start, end
+    start_local = datetime.combine(start, time.min, tzinfo=local_tz)
+    end_local = datetime.combine(end + timedelta(days=1), time.min, tzinfo=local_tz)
+    start_utc = start_local.astimezone(timezone.utc).replace(tzinfo=None)
+    end_utc = end_local.astimezone(timezone.utc).replace(tzinfo=None)
+    return start_utc, end_utc, start, end
 
 def _work_rows(db: Session, start_dt: datetime, end_dt: datetime, q: str | None = None,
                category: str | None = None):
