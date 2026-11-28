@@ -82,5 +82,8 @@ class StudentDepartmentHistory(Base):
     assigned_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     academic_year: Mapped[str] = mapped_column(String(20), default="")
     assignment_type: Mapped[str] = mapped_column(String(30), default="initial_distribution")
+    decision_number: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    decision_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    decision_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     assigned_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
