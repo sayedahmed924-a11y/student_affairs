@@ -54,6 +54,7 @@ input,select{width:100%;border:1px solid #d5dee7;border-radius:9px;padding:11px;
 <section id="academicHistory" class="view"><div class="card"><h2>السجل الأكاديمي</h2><p>اختر الطالب من ملفاته ثم اعرض سجله الأكاديمي.</p><p id="academicStudentLabel"></p><div id="ahStatement"></div><div id="ahEvents"></div></div></section><p id="globalMessage" class="message"></p></main></div>
 <script>
 let token='',currentRole='',currentPage=1,totalPages=1,previewRows=[];
+window.api=(url,opts={})=>api(url,opts);window.showView=id=>showView(id);Object.defineProperty(window,'currentPage',{get:()=>currentPage});
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(url,opts={}){const h={...(opts.headers||{}),Authorization:'Bearer '+token};if(opts.body&&!(opts.body instanceof FormData))h['Content-Type']='application/json';const r=await fetch(url,{...opts,headers:h});let j={};try{j=await r.json()}catch{}if(!r.ok)throw Error(typeof j.detail==='string'?j.detail:(j.detail?.message||'حدث خطأ في الطلب'));return j}
@@ -77,4 +78,4 @@ async function loadUsers(){try{const rows=await api('/api/users');$('userRows').
 $('userForm').onsubmit=async e=>{e.preventDefault();const o=Object.fromEntries(new FormData(e.target));try{await api('/api/users',{method:'POST',body:JSON.stringify(o)});message('usersMessage','تم إنشاء الحساب بنجاح');e.target.reset();await loadUsers()}catch(x){message('usersMessage',x.message,true)}};
 
 async function loadAudit(){try{const rows=await api('/api/audit');$('auditRows').innerHTML=rows.map(x=>'<tr><td>'+esc(x.created_at)+'</td><td>'+esc(x.user_id)+'</td><td>'+esc(x.action)+'</td><td>'+esc(x.entity_type)+'</td><td>'+esc(x.entity_id)+'</td><td>'+esc(x.reason)+'</td></tr>').join('')}catch(x){message('auditMessage',x.message,true)}}
-</script></body></html>
+</script><script src="/static/academic-history.js"></script></body></html>
