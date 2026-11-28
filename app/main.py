@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from .config import settings
 from .database import Base, engine, get_db, SessionLocal
-from .models import User, Department, Student, AuditLog, AcademicEvent, DocumentRequest, DocumentApproval, DocumentSequence, IssuedDocument, StudentProfile, StudentFinancialRecord, StudentArchive, StudentDocument, ExcelImportBatch, ExcelImportRow
+from .models import User, Department, Student, AuditLog, AcademicEvent, DocumentRequest, DocumentApproval, DocumentSequence, IssuedDocument, StudentProfile, StudentFinancialRecord, StudentArchive, StudentDocument, ExcelImportBatch, ExcelImportRow, FeeCatalogItem
 from .security import hash_password, verify_password, create_access_token, ALGORITHM
 
 DEPARTMENTS = [
@@ -1794,13 +1794,33 @@ def commit_import_batch(batch_id: int, db: Session = Depends(get_db), user: User
         raise HTTPException(status_code=404, detail="دفعة الاستيراد غير موجودة")
     if batch.status == "committed":
         raise HTTPException(status_code=409, detail="تم اعتماد هذه الدفعة من قبل")
-    rows = db.scalars(select(ExcelImportRow).where(
-        ExcelImportRow.batch_id == batch_id, ExcelImportRow.record_kind == "student"
+    all_rows = db.scalars(select(ExcelImportRow).where(
+        ExcelImportRow.batch_id == batch_id
     ).order_by(ExcelImportRow.sheet_name, ExcelImportRow.row_number)).all()
+    rows = [r for r in all_rows if r.record_kind == "student"]
+    fee_count = 0
     departments = {d.code: d for d in db.scalars(select(Department)).all()}
     seen = set()
     created = updated_profiles = linked = skipped = 0
     try:
+        for source in all_rows:
+            if source.record_kind != "fee_catalog":
+                continue
+            data = json.loads(source.parsed_json or "{}")
+            duplicate_fee = db.scalar(select(FeeCatalogItem).where(
+                FeeCatalogItem.source_batch_id == batch_id,
+                FeeCatalogItem.source_sheet == source.sheet_name,
+                FeeCatalogItem.source_row == source.row_number))
+            if not duplicate_fee and data.get("service_name"):
+                db.add(FeeCatalogItem(service_name=data["service_name"][:300],
+                    amount_text=(data.get("amount_text") or "")[:80],
+                    amount_words=data.get("amount_words") or "",
+                    currency=data.get("currency") or "unspecified",
+                    bank_name=(data.get("bank_name") or "")[:200],
+                    source_batch_id=batch_id, source_sheet=source.sheet_name,
+                    source_row=source.row_number, is_approved=False))
+                fee_count += 1
+                source.status = "catalog_saved"
         for source in rows:
             data = json.loads(source.parsed_json or "{}")
             number = (data.get("university_number") or "").strip()
@@ -1873,13 +1893,24 @@ def commit_import_batch(batch_id: int, db: Session = Depends(get_db), user: User
         batch.committed_at = datetime.utcnow()
         audit(db, user, "import", "excel_import_batch", batch.id,
             new_value={"filename": batch.source_filename, "created": created,
-                "linked": linked, "skipped": skipped},
+                "linked": linked, "skipped": skipped, "fee_catalog_items": fee_count},
             reason="اعتماد دفعة استيراد Excel")
         db.commit()
     except Exception:
         db.rollback()
         raise
     return {"batch_id": batch.id, "created_students": created,
-        "linked_existing": linked, "profiles_enriched": updated_profiles,
+        "linked_existing": linked, "profiles_enriched": updated_profiles, "fee_catalog_items_saved": fee_count,
         "skipped_for_review": skipped,
         "message": "تم حفظ الطلاب والوقائع المصدرية غير المعتمدة. لم يتم تسجيل أي مبلغ كمدفوع تلقائيًا."}
+
+
+@app.get("/api/fees/catalog")
+def list_fee_catalog(db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    rows = db.scalars(select(FeeCatalogItem).order_by(
+        FeeCatalogItem.service_name, FeeCatalogItem.id.desc())).all()
+    return [{"id": x.id, "service_name": x.service_name, "amount_text": x.amount_text,
+        "amount_words": x.amount_words, "currency": x.currency, "bank_name": x.bank_name,
+        "source_batch_id": x.source_batch_id, "source_sheet": x.source_sheet,
+        "source_row": x.source_row, "is_approved": x.is_approved}
+        for x in rows]
