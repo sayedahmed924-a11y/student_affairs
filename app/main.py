@@ -677,3 +677,50 @@ def academic_statement(student_id: int, as_of: datetime | None = None,
         "deduplicated_event_ids": sorted(duplicate_ids),
         "data_quality": "needs_review" if missing or conflicts else "complete"
     }
+
+
+class AcademicEventImportBatch(BaseModel):
+    student_university_number: str = Field(min_length=1, max_length=50)
+    source_file: str = Field(min_length=1, max_length=240)
+    rows: list[AcademicEventCreate] = Field(min_length=1, max_length=5000)
+
+@app.post("/api/academic-events/import")
+def import_academic_events(batch: AcademicEventImportBatch,
+                           db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    student = db.scalar(select(Student).where(
+        Student.university_number == batch.student_university_number.strip()))
+    if not student:
+        raise HTTPException(status_code=404, detail="الطالب صاحب الرقم الجامعي غير موجود")
+    created, duplicates = [], 0
+    try:
+        for row_number, data in enumerate(batch.rows, start=1):
+            data = data.model_copy(update={
+                "source_type": "excel", "source_file": batch.source_file,
+                "source_row": row_number + 1
+            })
+            key = _event_dedup_key(student.id, data)
+            existing = db.scalar(select(AcademicEvent).where(
+                AcademicEvent.student_id == student.id, AcademicEvent.dedup_key == key))
+            if existing:
+                duplicates += 1
+                continue
+            event = AcademicEvent(
+                student_id=student.id, event_type=data.event_type, event_date=data.event_date,
+                academic_year=data.academic_year.strip(), semester=data.semester.strip(),
+                title=data.title.strip(), details_json=json.dumps(data.details, ensure_ascii=False, default=str),
+                source_type="excel", source_reference=data.source_reference.strip(),
+                source_file=batch.source_file, source_row=row_number + 1,
+                decision_number=data.decision_number.strip(), decision_date=data.decision_date,
+                approval_status=data.approval_status, dedup_key=key, created_by=user.id)
+            db.add(event)
+            db.flush()
+            created.append(event.id)
+            audit(db, user, "import", "academic_event", event.id,
+                  new_value=_event_payload(event), reason=f"استيراد من {batch.source_file} صف {row_number+1}")
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="تعارض أثناء الاستيراد؛ تم التراجع عن العملية")
+    return {"student_id": student.id, "inserted": len(created), "duplicates_skipped": duplicates,
+            "event_ids": created, "message": "اكتمل الاستيراد مع الاحتفاظ بمصدر كل صف"}
+
