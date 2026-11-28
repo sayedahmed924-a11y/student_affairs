@@ -1735,6 +1735,13 @@ async def import_center_preview(file: UploadFile = File(...),
             existing = db.scalar(select(Student).where(Student.university_number == number))
             if number in seen:
                 warnings.append("الرقم الجامعي مكرر داخل الملف/الأوراق؛ راجع التكرار قبل الاعتماد")
+            if existing and existing.academic_stage != "department":
+                warnings.append("الطالب موجود بالمرحلة الإعدادية؛ يلزم ربطه بقرار التوزيع قبل نقله للقسم")
+            elif existing and existing.department_id:
+                target_code = (item["parsed"].get("department_code") or "").upper()
+                current_department = db.get(Department, existing.department_id)
+                if target_code and current_department and current_department.code != target_code:
+                    warnings.append("القسم في الملف يختلف عن قسم الطالب المسجل؛ لن يتم نقل الطالب تلقائيًا")
             seen.add(number)
         if item["record_kind"] == "student" and not item["parsed"].get("department_code"):
             warnings.append("لا يمكن إنشاء ملف طالب قبل تحديد القسم")
