@@ -188,7 +188,16 @@ def list_students(q: str | None = Query(default=None, max_length=120),
         count_stmt = count_stmt.where(*filters)
     total = db.scalar(count_stmt) or 0
     rows = db.scalars(stmt.order_by(Student.id.desc()).offset((page-1)*page_size).limit(page_size)).all()
-    return {"items": [student_dict(s) for s in rows], "total": total, "page": page, "page_size": page_size}
+    department_ids = {s.department_id for s in rows if s.department_id is not None}
+    department_names = {}
+    if department_ids:
+        department_names = {d.id: d.name for d in db.scalars(select(Department).where(Department.id.in_(department_ids))).all()}
+    items = []
+    for student in rows:
+        item = student_dict(student)
+        item["department_name"] = department_names.get(student.department_id)
+        items.append(item)
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 @app.post("/api/students", status_code=201)
 def create_student(data: StudentCreate, db: Session = Depends(get_db), user: User = Depends(require_registrar)):
