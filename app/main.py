@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from .config import settings
 from .database import Base, engine, get_db, SessionLocal
-from .models import User, Department, Student, AuditLog, AcademicEvent, DocumentRequest, DocumentApproval, DocumentSequence, IssuedDocument
+from .models import User, Department, Student, AuditLog, AcademicEvent, DocumentRequest, DocumentApproval, DocumentSequence, IssuedDocument, StudentProfile, StudentFinancialRecord, StudentArchive
 from .security import hash_password, verify_password, create_access_token, ALGORITHM
 
 DEPARTMENTS = [
@@ -1063,3 +1063,355 @@ def export_daily_work(date_from: date | None = None, date_to: date | None = None
     filename = f"daily-work-{start.isoformat()}-{end.isoformat()}.xlsx"
     return StreamingResponse(stream, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+# ---------------- Student data management: profiles, controlled edits, history, finance, archive ----------------
+from pydantic import model_validator
+
+class StudentManagedUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=220)
+    academic_stage: Stage | None = None
+    department_id: int | None = None
+    academic_year: str | None = Field(default=None, max_length=20)
+    student_status: StudentStatus | None = None
+    nationality: str | None = Field(default=None, max_length=100)
+    national_id: str | None = Field(default=None, max_length=40)
+    address: str | None = Field(default=None, max_length=2000)
+    phone: str | None = Field(default=None, max_length=40)
+    email: str | None = Field(default=None, max_length=180)
+    reason: str = Field(min_length=5, max_length=1000)
+    source_reference: str = Field(default="", max_length=240)
+
+class FinancialRecordCreate(BaseModel):
+    record_type: Literal["fee", "discount", "payment", "receipt", "adjustment"] 
+    amount: str = Field(min_length=1, max_length=40)
+    academic_year: str = Field(default="", max_length=20)
+    reference_number: str = Field(default="", max_length=100)
+    note: str = Field(default="", max_length=1000)
+    attachment_name: str = Field(default="", max_length=240)
+
+class ArchiveStudentRequest(BaseModel):
+    reason: str = Field(min_length=5, max_length=1000)
+
+class ExcelSyncRow(BaseModel):
+    university_number: str = Field(min_length=1, max_length=50)
+    full_name: str = Field(min_length=2, max_length=220)
+    academic_stage: Stage = "preparatory"
+    department_code: str | None = None
+    academic_year: str = ""
+    student_status: StudentStatus = "active"
+    nationality: str = ""
+    national_id: str = ""
+    address: str = ""
+    phone: str = ""
+    email: str = ""
+
+class ExcelSyncCommit(BaseModel):
+    rows: list[ExcelSyncRow] = Field(min_length=1, max_length=5000)
+    mode: Literal["update_existing", "insert_new", "both"] = "both"
+    reason: str = Field(min_length=5, max_length=1000)
+
+def managed_student_snapshot(db: Session, student: Student):
+    profile = db.scalar(select(StudentProfile).where(StudentProfile.student_id == student.id))
+    return {
+        "university_number": student.university_number, "full_name": student.full_name,
+        "academic_stage": student.academic_stage, "department_id": student.department_id,
+        "academic_year": student.academic_year, "student_status": student.student_status,
+        "nationality": profile.nationality if profile else "",
+        "national_id": profile.national_id if profile else "",
+        "address": profile.address if profile else "", "phone": profile.phone if profile else "",
+        "email": profile.email if profile else ""
+    }
+
+def apply_managed_snapshot(db: Session, student: Student, snapshot: dict):
+    for key in ("full_name", "academic_stage", "department_id", "academic_year", "student_status"):
+        if key in snapshot:
+            setattr(student, key, snapshot[key])
+    profile_fields = ("nationality", "national_id", "address", "phone", "email")
+    profile_values = {k: snapshot.get(k, "") or "" for k in profile_fields}
+    profile = db.scalar(select(StudentProfile).where(StudentProfile.student_id == student.id))
+    if any(profile_values.values()) or profile:
+        if not profile:
+            profile = StudentProfile(student_id=student.id)
+            db.add(profile)
+        for key, value in profile_values.items():
+            setattr(profile, key, value)
+
+@app.patch("/api/students/{student_id}/managed")
+def managed_update_student(student_id: int, data: StudentManagedUpdate,
+                           db: Session = Depends(get_db), user: User = Depends(require_registrar)):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    old = managed_student_snapshot(db, student)
+    incoming = data.model_dump(exclude={"reason", "source_reference"}, exclude_unset=True)
+    merged = {**old, **incoming}
+    validate_student_department(db, merged["academic_stage"], merged["department_id"])
+    if merged["email"] and "@" not in merged["email"]:
+        raise HTTPException(status_code=422, detail="البريد الإلكتروني غير صحيح")
+    if merged == old:
+        raise HTTPException(status_code=400, detail="لا توجد تغييرات لاعتمادها")
+    apply_managed_snapshot(db, student, merged)
+    audit(db, user, "update", "student", student.id, old, merged,
+          reason=f"{data.reason.strip()} | المصدر: {data.source_reference.strip() or 'غير مرفق'}")
+    db.commit()
+    db.refresh(student)
+    return {"student": student_dict(student), "old_value": old, "new_value": merged,
+            "message": "تم اعتماد التعديل وتسجيل النسخة السابقة"}
+
+@app.get("/api/students/{student_id}/managed")
+def get_managed_student(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    return managed_student_snapshot(db, student)
+
+@app.get("/api/students/{student_id}/change-history")
+def student_change_history(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    if not db.get(Student, student_id):
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    rows = db.scalars(select(AuditLog).where(
+        AuditLog.entity_type == "student", AuditLog.entity_id == str(student_id)
+    ).order_by(AuditLog.id.desc()).limit(300)).all()
+    users = {u.id: u.display_name for u in db.scalars(select(User)).all()}
+    return [{
+        "id": x.id, "employee": users.get(x.user_id, "مستخدم غير معروف"),
+        "created_at": x.created_at, "action": x.action, "old_value": x.old_value,
+        "new_value": x.new_value, "reason": x.reason
+    } for x in rows]
+
+@app.post("/api/students/{student_id}/change-history/{audit_id}/restore")
+def restore_student_version(student_id: int, audit_id: int, data: ArchiveStudentRequest,
+                            db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    if not db.get(Student, student_id):
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    entry = db.scalar(select(AuditLog).where(
+        AuditLog.id == audit_id, AuditLog.entity_type == "student",
+        AuditLog.entity_id == str(student_id)))
+    if not entry or not entry.old_value:
+        raise HTTPException(status_code=404, detail="النسخة السابقة غير متاحة للاستعادة")
+    try:
+        previous = json.loads(entry.old_value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="تعذر قراءة النسخة السابقة")
+    student = db.get(Student, student_id)
+    current = managed_student_snapshot(db, student)
+    if "university_number" in previous and previous["university_number"] != student.university_number:
+        raise HTTPException(status_code=409, detail="لا يمكن استعادة رقم جامعي مختلف من سجل تاريخي")
+    apply_managed_snapshot(db, student, previous)
+    audit(db, user, "restore", "student", student.id, current, previous,
+          reason=f"استعادة نسخة سابقة من سجل التعديل رقم {audit_id}: {data.reason.strip()}")
+    db.commit()
+    return {"message": "تمت استعادة النسخة السابقة مع الاحتفاظ بسجل العملية الجديدة"}
+
+@app.post("/api/students/{student_id}/archive")
+def archive_student(student_id: int, data: ArchiveStudentRequest,
+                    db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    record = db.scalar(select(StudentArchive).where(StudentArchive.student_id == student_id))
+    if record and record.archived:
+        raise HTTPException(status_code=409, detail="الطالب مؤرشف بالفعل")
+    if not record:
+        record = StudentArchive(student_id=student_id, reason=data.reason.strip(), archived_by=user.id)
+        db.add(record)
+    else:
+        record.archived, record.reason, record.archived_by, record.archived_at = True, data.reason.strip(), user.id, datetime.utcnow()
+    audit(db, user, "archive", "student", student.id, new_value={"archived": True}, reason=data.reason.strip())
+    db.commit()
+    return {"message": "تمت أرشفة ملف الطالب دون حذف بياناته"}
+
+@app.post("/api/students/{student_id}/unarchive")
+def unarchive_student(student_id: int, data: ArchiveStudentRequest,
+                      db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    record = db.scalar(select(StudentArchive).where(StudentArchive.student_id == student_id))
+    if not record or not record.archived:
+        raise HTTPException(status_code=404, detail="ملف الطالب غير مؤرشف")
+    record.archived = False
+    record.reason = data.reason.strip()
+    audit(db, user, "unarchive", "student", student_id, new_value={"archived": False}, reason=data.reason.strip())
+    db.commit()
+    return {"message": "تمت إعادة تفعيل ملف الطالب"}
+
+@app.post("/api/students/{student_id}/finance", status_code=201)
+def add_student_finance(student_id: int, data: FinancialRecordCreate,
+                        db: Session = Depends(get_db), user: User = Depends(require_registrar)):
+    if not db.get(Student, student_id):
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    try:
+        amount = float(data.amount.replace(",", ""))
+        if amount < 0:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(status_code=422, detail="قيمة المبلغ يجب أن تكون رقمًا موجبًا أو صفرًا")
+    row = StudentFinancialRecord(student_id=student_id, record_type=data.record_type,
+        amount=f"{amount:.2f}", academic_year=data.academic_year.strip(),
+        reference_number=data.reference_number.strip(), note=data.note.strip(),
+        attachment_name=data.attachment_name.strip(), created_by=user.id)
+    db.add(row)
+    db.flush()
+    audit(db, user, "create", "student_finance", row.id,
+          new_value={"student_id": student_id, "record_type": row.record_type,
+                     "amount": row.amount, "academic_year": row.academic_year,
+                     "reference_number": row.reference_number, "attachment_name": row.attachment_name},
+          reason=row.note or "إضافة حركة مالية")
+    db.commit()
+    return {"id": row.id, "student_id": row.student_id, "record_type": row.record_type,
+            "amount": row.amount, "academic_year": row.academic_year,
+            "reference_number": row.reference_number, "note": row.note,
+            "attachment_name": row.attachment_name, "created_at": row.created_at}
+
+@app.get("/api/students/{student_id}/finance")
+def list_student_finance(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    if not db.get(Student, student_id):
+        raise HTTPException(status_code=404, detail="الطالب غير موجود")
+    rows = db.scalars(select(StudentFinancialRecord).where(
+        StudentFinancialRecord.student_id == student_id
+    ).order_by(StudentFinancialRecord.id.desc())).all()
+    return [{"id": x.id, "record_type": x.record_type, "amount": x.amount,
+             "academic_year": x.academic_year, "reference_number": x.reference_number,
+             "note": x.note, "attachment_name": x.attachment_name,
+             "created_at": x.created_at} for x in rows]
+
+@app.post("/api/students/import/sync-preview")
+async def preview_student_sync(file: UploadFile = File(...),
+                               db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    if not file.filename or not file.filename.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=415, detail="ارفع ملف Excel بصيغة .xlsx")
+    raw = await file.read()
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="الحد الأقصى 10 ميجابايت")
+    try:
+        from openpyxl import load_workbook
+        wb = load_workbook(BytesIO(raw), read_only=True, data_only=True)
+        values = list(wb.active.iter_rows(values_only=True))
+        wb.close()
+    except Exception:
+        raise HTTPException(status_code=400, detail="تعذر قراءة ملف Excel")
+    if not values:
+        raise HTTPException(status_code=400, detail="الملف فارغ")
+    aliases = {
+        "university_number": {"university_number", "student_number", "الرقم الجامعي", "رقم الطالب", "الكود"},
+        "full_name": {"full_name", "name", "اسم الطالب", "الاسم"},
+        "academic_stage": {"academic_stage", "stage", "المرحلة", "الفرقة"},
+        "department_code": {"department_code", "department", "القسم", "رمز القسم"},
+        "academic_year": {"academic_year", "year", "العام الدراسي", "العام"},
+        "student_status": {"student_status", "status", "الحالة"},
+        "nationality": {"nationality", "الجنسية"}, "national_id": {"national_id", "الرقم القومي"},
+        "address": {"address", "العنوان"}, "phone": {"phone", "الهاتف", "الموبايل"},
+        "email": {"email", "البريد الإلكتروني"}
+    }
+    headers = [str(v).strip().lower() if v is not None else "" for v in values[0]]
+    mapping = {key: i for i, h in enumerate(headers) for key, names in aliases.items() if h in names}
+    if "university_number" not in mapping or "full_name" not in mapping:
+        raise HTTPException(status_code=422, detail="يلزم وجود عمودي الرقم الجامعي واسم الطالب")
+    departments = {d.code: d.id for d in db.scalars(select(Department).where(Department.is_active.is_(True))).all()}
+    seen, rows = set(), []
+    for line, source in enumerate(values[1:], start=2):
+        if not any(v is not None and str(v).strip() for v in source):
+            continue
+        def val(key, default=""):
+            i = mapping.get(key)
+            return str(source[i]).strip() if i is not None and i < len(source) and source[i] is not None else default
+        item = {"university_number": val("university_number"), "full_name": val("full_name"),
+                "academic_stage": val("academic_stage", "preparatory") or "preparatory",
+                "department_code": val("department_code").upper() or None,
+                "academic_year": val("academic_year"), "student_status": val("student_status", "active") or "active",
+                "nationality": val("nationality"), "national_id": val("national_id"),
+                "address": val("address"), "phone": val("phone"), "email": val("email")}
+        errors = []
+        if not item["university_number"]: errors.append("الرقم الجامعي فارغ")
+        if not item["full_name"]: errors.append("اسم الطالب فارغ")
+        if item["university_number"] in seen: errors.append("الرقم الجامعي مكرر داخل الملف")
+        seen.add(item["university_number"])
+        if item["academic_stage"] not in ("preparatory", "department"): errors.append("مرحلة غير صحيحة")
+        if item["student_status"] not in ("active", "suspended", "withdrawn", "graduated", "dismissed"): errors.append("حالة غير صحيحة")
+        if item["academic_stage"] == "preparatory" and item["department_code"]: errors.append("طالب الإعدادي لا يرتبط بقسم")
+        if item["academic_stage"] == "department" and item["department_code"] not in departments: errors.append("رمز القسم غير معروف")
+        existing = db.scalar(select(Student).where(Student.university_number == item["university_number"])) if item["university_number"] else None
+        old = managed_student_snapshot(db, existing) if existing else None
+        new = dict(item)
+        if existing:
+            new["department_id"] = departments.get(item["department_code"]) if item["department_code"] else None
+            new.pop("department_code", None)
+            diffs = [{"field": k, "old": old.get(k), "new": new.get(k)}
+                     for k in new if k in old and (old.get(k) or "") != (new.get(k) or "")]
+            action = "update" if diffs else "unchanged"
+        else:
+            diffs = []
+            action = "create"
+        rows.append({"row_number": line, "action": action, "old": old, "new": item,
+                     "differences": diffs, "errors": errors})
+    return {"total_rows": len(rows), "create_count": sum(x["action"]=="create" and not x["errors"] for x in rows),
+            "update_count": sum(x["action"]=="update" and not x["errors"] for x in rows),
+            "unchanged_count": sum(x["action"]=="unchanged" and not x["errors"] for x in rows),
+            "error_count": sum(bool(x["errors"]) for x in rows), "rows": rows,
+            "note": "معاينة فقط: لم يتم إنشاء أو تعديل أي سجل"}
+
+@app.post("/api/students/import/sync-commit")
+def commit_student_sync(batch: ExcelSyncCommit, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    numbers = [x.university_number.strip() for x in batch.rows]
+    if len(numbers) != len(set(numbers)):
+        raise HTTPException(status_code=409, detail="يوجد رقم جامعي مكرر داخل الدفعة")
+    departments = {d.code: d for d in db.scalars(select(Department).where(Department.is_active.is_(True))).all()}
+    created = updated = unchanged = 0
+    try:
+        for row in batch.rows:
+            number = row.university_number.strip()
+            student = db.scalar(select(Student).where(Student.university_number == number))
+            if student:
+                if batch.mode == "insert_new":
+                    raise HTTPException(status_code=409, detail=f"الرقم {number} موجود بالفعل")
+                old = managed_student_snapshot(db, student)
+                dept = departments.get(row.department_code.strip().upper()) if row.department_code else None
+                if row.academic_stage == "department" and not dept:
+                    raise HTTPException(status_code=422, detail=f"القسم غير معروف للرقم {number}")
+                new = {"full_name": row.full_name.strip(), "academic_stage": row.academic_stage,
+                       "department_id": dept.id if dept else None, "academic_year": row.academic_year.strip(),
+                       "student_status": row.student_status, "nationality": row.nationality.strip(),
+                       "national_id": row.national_id.strip(), "address": row.address.strip(),
+                       "phone": row.phone.strip(), "email": row.email.strip()}
+                if row.academic_stage == "preparatory" and row.department_code:
+                    raise HTTPException(status_code=422, detail=f"طالب الإعدادي لا يرتبط بقسم: {number}")
+                validate_student_department(db, new["academic_stage"], new["department_id"])
+                if new == old:
+                    unchanged += 1
+                    continue
+                apply_managed_snapshot(db, student, new)
+                audit(db, user, "update", "student", student.id, old, new,
+                      reason=f"{batch.reason.strip()} | تحديث جماعي من Excel")
+                updated += 1
+            else:
+                if batch.mode == "update_existing":
+                    continue
+                dept = departments.get(row.department_code.strip().upper()) if row.department_code else None
+                if row.academic_stage == "department" and not dept:
+                    raise HTTPException(status_code=422, detail=f"القسم غير معروف للرقم {number}")
+                validate_student_department(db, row.academic_stage, dept.id if dept else None)
+                student = Student(university_number=number, full_name=row.full_name.strip(),
+                    academic_stage=row.academic_stage, department_id=dept.id if dept else None,
+                    academic_year=row.academic_year.strip(), student_status=row.student_status)
+                db.add(student)
+                db.flush()
+                profile = StudentProfile(student_id=student.id, nationality=row.nationality.strip(),
+                    national_id=row.national_id.strip(), address=row.address.strip(),
+                    phone=row.phone.strip(), email=row.email.strip())
+                db.add(profile)
+                audit(db, user, "create", "student", student.id, new_value=managed_student_snapshot(db, student),
+                      reason=f"{batch.reason.strip()} | إضافة جماعية من Excel")
+                created += 1
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="تعارض أثناء الاعتماد؛ لم يتم حفظ أي تغيير")
+    return {"created": created, "updated": updated, "unchanged": unchanged,
+            "message": "تم اعتماد الدفعة في معاملة واحدة"}
+
+@app.get("/api/students/{student_id}/archive-status")
+def student_archive_status(student_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    record = db.scalar(select(StudentArchive).where(StudentArchive.student_id == student_id))
+    return {"archived": bool(record and record.archived), "reason": record.reason if record else ""}
