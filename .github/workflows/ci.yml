@@ -1,0 +1,60 @@
+name: Student Affairs CI
+
+on:
+  push:
+    branches: [feature/student-data-management]
+  pull_request:
+
+jobs:
+  syntax-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+      - name: Compile Python modules
+        run: python -m compileall -q app
+      - name: Check standalone JavaScript
+        run: |
+          for file in app/static/*.js; do
+            [ -f "$file" ] && node --check "$file"
+          done
+      - name: Check inline application JavaScript
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          class Scripts(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.active = False
+                  self.external = False
+                  self.parts = []
+                  self.blocks = []
+              def handle_starttag(self, tag, attrs):
+                  if tag == "script":
+                      attrs = dict(attrs)
+                      self.active = True
+                      self.external = bool(attrs.get("src"))
+                      self.parts = []
+              def handle_data(self, data):
+                  if self.active and not self.external:
+                      self.parts.append(data)
+              def handle_endtag(self, tag):
+                  if tag == "script" and self.active:
+                      if not self.external and "".join(self.parts).strip():
+                          self.blocks.append("".join(self.parts))
+                      self.active = False
+          parser = Scripts()
+          parser.feed(Path("app/static/index.html").read_text(encoding="utf-8"))
+          for i, block in enumerate(parser.blocks, 1):
+              Path(f"/tmp/inline-{i}.js").write_text(block, encoding="utf-8")
+          print(f"Extracted {len(parser.blocks)} inline script block(s)")
+          PY
+          for file in /tmp/inline-*.js; do node --check "$file"; done
