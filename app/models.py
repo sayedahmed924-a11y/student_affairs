@@ -197,3 +197,19 @@ class ExcelImportRow(Base):
     warnings_json: Mapped[str] = mapped_column(Text, default="[]")
     status: Mapped[str] = mapped_column(String(30), default="pending")
     student_id: Mapped[int | None] = mapped_column(ForeignKey("students.id"), nullable=True)
+
+
+class FeeCatalogItem(Base):
+    __tablename__ = "fee_catalog_items"
+    __table_args__ = (UniqueConstraint("source_batch_id", "source_sheet", "source_row", name="uq_fee_catalog_source"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    service_name: Mapped[str] = mapped_column(String(300))
+    amount_text: Mapped[str] = mapped_column(String(80), default="")
+    amount_words: Mapped[str] = mapped_column(Text, default="")
+    currency: Mapped[str] = mapped_column(String(20), default="unspecified")
+    bank_name: Mapped[str] = mapped_column(String(200), default="")
+    source_batch_id: Mapped[int] = mapped_column(ForeignKey("excel_import_batches.id"), index=True)
+    source_sheet: Mapped[str] = mapped_column(String(160), default="")
+    source_row: Mapped[int] = mapped_column(Integer)
+    is_approved: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
