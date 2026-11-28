@@ -240,7 +240,12 @@ def create_course(data: CourseCreate, db: Session = Depends(get_db), user: User 
         dep = db.get(Department, data.department_id) if data.department_id else None
         if not dep or not dep.is_active:
             raise HTTPException(status_code=422, detail="اختر قسمًا مفعلًا")
-    course = Course(course_code=data.course_code.strip().upper(), course_name=data.course_name.strip(),
+    course_code = data.course_code.strip().upper()
+    duplicate_stmt = select(Course).where(Course.course_code == course_code, Course.academic_stage == data.academic_stage)
+    duplicate_stmt = duplicate_stmt.where(Course.department_id.is_(None)) if data.department_id is None else duplicate_stmt.where(Course.department_id == data.department_id)
+    if db.scalar(duplicate_stmt):
+        raise HTTPException(status_code=409, detail="كود المقرر مستخدم بالفعل في هذا النطاق")
+    course = Course(course_code=course_code, course_name=data.course_name.strip(),
         academic_stage=data.academic_stage, department_id=data.department_id, credit_hours=data.credit_hours)
     db.add(course)
     try:
