@@ -1,9 +1,9 @@
 """Excel student import use cases, independent of HTTP request objects."""
 from io import BytesIO
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from ..models import Student, Department, User
+from ..models import Student, User
+from ..repositories.import_repository import repository
 from .student_mapper import student_dict
 from .audit_writer import audit
 
@@ -70,9 +70,9 @@ def commit_student_import(batch, db: Session, user: User):
     numbers = [r.university_number.strip() for r in batch.rows]
     if any(not n for n in numbers): raise ImportServiceError(422, "يوجد رقم جامعي فارغ")
     if len(numbers) != len(set(numbers)): raise ImportServiceError(409, "يوجد رقم جامعي مكرر داخل ملف الاستيراد")
-    existing = set(db.scalars(select(Student.university_number).where(Student.university_number.in_(numbers))).all())
+    existing = repository.existing_numbers(db, numbers)
     if existing: raise ImportServiceError(409, {"message": "بعض الأرقام الجامعية مسجلة مسبقًا", "numbers": sorted(existing)[:50]})
-    departments = {d.code: d for d in db.scalars(select(Department).where(Department.is_active.is_(True))).all()}
+    departments = repository.active_departments_by_code(db)
     prepared = []
     for index, row in enumerate(batch.rows, start=1):
         number, name = row.university_number.strip(), row.full_name.strip()
