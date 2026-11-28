@@ -471,6 +471,7 @@ class DistributionDepartmentCapacity(BaseModel):
 class DistributionSimulationRequest(BaseModel):
     capacities: list[DistributionDepartmentCapacity] = Field(min_length=1, max_length=50)
     score_basis: Literal["percentage", "total_score"] = "percentage"
+    preserve_existing_assignments: bool = True
 
 
 class DistributionScoreLine(BaseModel):
@@ -753,18 +754,30 @@ def _calculate_distribution(db: Session, cycle_id: int, data: DistributionSimula
         -((pair[0].total_score / pair[0].max_score) if data.score_basis == "percentage" else pair[0].total_score),
         -pair[0].total_score, pair[1].university_number))
     remaining = dict(supplied)
+    pinned = {}
+    if data.preserve_existing_assignments:
+        for entry, student in ordered:
+            if entry.assigned_department_id is not None:
+                if entry.assigned_department_id not in remaining:
+                    raise HTTPException(status_code=422, detail=f"القسم الحالي للطالب {student.university_number} غير نشط")
+                pinned[entry.id] = entry.assigned_department_id
+                remaining[entry.assigned_department_id] -= 1
+        if any(value < 0 for value in remaining.values()):
+            raise HTTPException(status_code=422, detail="التوزيعات اليدوية الحالية تتجاوز الطاقة الاستيعابية لقسم واحد أو أكثر؛ ألغِ التثبيت أو عدّل السعات")
     proposed = []
     unassigned = []
     for entry, student in ordered:
         preferences = json.loads(entry.preferences_json or "[]")
-        chosen_id = None
-        chosen_rank = None
-        for rank, department_id in enumerate(preferences, 1):
-            if department_id in remaining and remaining[department_id] > 0:
-                chosen_id = department_id
-                chosen_rank = rank
-                remaining[department_id] -= 1
-                break
+        chosen_id = pinned.get(entry.id)
+        chosen_rank = (preferences.index(chosen_id) + 1) if chosen_id in preferences else None
+        fixed = chosen_id is not None
+        if not fixed:
+            for rank, department_id in enumerate(preferences, 1):
+                if department_id in remaining and remaining[department_id] > 0:
+                    chosen_id = department_id
+                    chosen_rank = rank
+                    remaining[department_id] -= 1
+                    break
         item = {"entry_id": entry.id, "student_id": student.id,
             "university_number": student.university_number, "full_name": student.full_name,
             "total_score": entry.total_score, "max_score": entry.max_score,
@@ -772,8 +785,8 @@ def _calculate_distribution(db: Session, cycle_id: int, data: DistributionSimula
             "preferences": preferences, "assigned_department_id": chosen_id,
             "assigned_department_name": department_map[chosen_id].name if chosen_id else None,
             "preference_rank": chosen_rank,
-            "reason": (f"تم إسناده للرغبة رقم {chosen_rank}" if chosen_id else
-                "لم تتوفر مقاعد في جميع الرغبات المسجلة")}
+            "reason": (("تم الإبقاء على التخصيص اليدوي الحالي" if fixed else f"تم إسناده للرغبة رقم {chosen_rank}") if chosen_id else
+                "لم تتوفر مقاعد في جميع الرغبات المسجلة"), "preserved_manual_assignment": fixed}
         proposed.append(item)
         if chosen_id is None:
             unassigned.append(item)
@@ -807,6 +820,9 @@ def apply_preparatory_distribution(cycle_id: int, data: DistributionSimulationRe
     if result["unassigned_students"]:
         raise HTTPException(status_code=422,
             detail=f"لا يمكن تطبيق المقترح: يوجد {result['unassigned_students']} طالب دون مقعد في الرغبات المتاحة")
+    if result["missing_students"]:
+        raise HTTPException(status_code=422,
+            detail=f"لا يمكن تطبيق المقترح قبل إدراج جميع الطلاب النشطين في الإعدادي؛ يوجد {result['missing_students']} طالب غير مدرج")
     import json
     quotas = {q.department_id: q for q in db.scalars(select(PreparatoryDistributionQuota).where(
         PreparatoryDistributionQuota.cycle_id == cycle_id)).all()}
@@ -878,6 +894,18 @@ def approve_distribution_cycle(cycle_id: int, db: Session = Depends(get_db),
     unassigned = [s.university_number for e, s in rows if e.assigned_department_id is None]
     if unassigned:
         raise HTTPException(status_code=422, detail=f"يوجد {len(unassigned)} طالب دون قسم موزع إليه")
+    saved_quotas = db.scalars(select(PreparatoryDistributionQuota).where(
+        PreparatoryDistributionQuota.cycle_id == cycle_id)).all()
+    if saved_quotas:
+        quota_by_department = {q.department_id: q.capacity for q in saved_quotas}
+        actual_counts = {}
+        for entry, _student in rows:
+            actual_counts[entry.assigned_department_id] = actual_counts.get(entry.assigned_department_id, 0) + 1
+        for department_id, count in actual_counts.items():
+            if department_id in quota_by_department and count > quota_by_department[department_id]:
+                department = db.get(Department, department_id)
+                raise HTTPException(status_code=422,
+                    detail=f"تجاوزت أعداد الطلاب الطاقة الاستيعابية لقسم {department.name if department else department_id}")
     for entry, student in rows:
         if student.academic_stage != "preparatory":
             raise HTTPException(status_code=409, detail=f"الطالب {student.university_number} لم يعد بالمرحلة الإعدادية")
