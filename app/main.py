@@ -239,6 +239,127 @@ def list_audit(limit: int = Query(default=50, ge=1, le=200),
              "old_value": x.old_value, "new_value": x.new_value,
              "reason": x.reason, "created_at": x.created_at} for x in rows]
 
+
+class ImportStudent(BaseModel):
+    university_number: str
+    full_name: str
+    academic_stage: Stage = "preparatory"
+    department_code: str | None = None
+    academic_year: str = ""
+    student_status: StudentStatus = "active"
+
+class ImportBatch(BaseModel):
+    rows: list[ImportStudent] = Field(min_length=1, max_length=5000)
+
+@app.post("/api/students/import/preview")
+async def preview_student_import(file: UploadFile = File(...), user: User = Depends(require_admin)):
+    if not file.filename or not file.filename.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=415, detail="ارفع ملف Excel بصيغة .xlsx")
+    try:
+        from openpyxl import load_workbook
+        raw = await file.read()
+        if len(raw) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="الحد الأقصى لحجم الملف 10 ميجابايت")
+        from io import BytesIO
+        workbook = load_workbook(BytesIO(raw), read_only=True, data_only=True)
+        sheet = workbook.active
+        values = list(sheet.iter_rows(values_only=True))
+        workbook.close()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="تعذر قراءة ملف Excel؛ تأكد من سلامة الملف")
+    if not values:
+        raise HTTPException(status_code=400, detail="الملف فارغ")
+    aliases = {
+        "university_number": {"university_number", "student_number", "الرقم الجامعي", "رقم الطالب", "الكود"},
+        "full_name": {"full_name", "name", "اسم الطالب", "الاسم"},
+        "academic_stage": {"academic_stage", "stage", "المرحلة", "الفرقة"},
+        "department_code": {"department_code", "department", "القسم", "رمز القسم"},
+        "academic_year": {"academic_year", "year", "العام الدراسي", "العام"},
+        "student_status": {"student_status", "status", "الحالة"},
+    }
+    headers = [str(v).strip().lower() if v is not None else "" for v in values[0]]
+    mapping = {}
+    for index, header in enumerate(headers):
+        for key, names in aliases.items():
+            if header in names:
+                mapping[key] = index
+    if "university_number" not in mapping or "full_name" not in mapping:
+        raise HTTPException(status_code=422, detail="يجب أن يحتوي الصف الأول على عمود الرقم الجامعي وعمود اسم الطالب")
+    rows, errors = [], []
+    seen = set()
+    for line_no, row in enumerate(values[1:], start=2):
+        if not any(v is not None and str(v).strip() for v in row):
+            continue
+        def cell(key, default=""):
+            idx = mapping.get(key)
+            value = row[idx] if idx is not None and idx < len(row) else default
+            return str(value).strip() if value is not None else default
+        item = {
+            "university_number": cell("university_number"),
+            "full_name": cell("full_name"),
+            "academic_stage": cell("academic_stage", "preparatory") or "preparatory",
+            "department_code": cell("department_code") or None,
+            "academic_year": cell("academic_year"),
+            "student_status": cell("student_status", "active") or "active",
+        }
+        row_errors = []
+        if not item["university_number"]: row_errors.append("الرقم الجامعي فارغ")
+        if not item["full_name"]: row_errors.append("اسم الطالب فارغ")
+        if item["university_number"] in seen: row_errors.append("الرقم الجامعي مكرر داخل الملف")
+        seen.add(item["university_number"])
+        if item["academic_stage"] not in ("preparatory", "department"):
+            row_errors.append("المرحلة يجب أن تكون preparatory أو department")
+        if item["student_status"] not in ("active", "suspended", "withdrawn", "graduated", "dismissed"):
+            row_errors.append("حالة الطالب غير معروفة")
+        if item["academic_stage"] == "preparatory" and item["department_code"]:
+            row_errors.append("طالب الإعدادي لا يرتبط بقسم")
+        if item["academic_stage"] == "department" and not item["department_code"]:
+            row_errors.append("يجب تحديد رمز القسم لطالب مرحلة القسم")
+        rows.append({"row_number": line_no, **item, "errors": row_errors})
+        if row_errors: errors.append({"row_number": line_no, "errors": row_errors})
+    return {"total_rows": len(rows), "valid_rows": len(rows)-len(errors),
+            "error_rows": len(errors), "rows": rows, "errors": errors,
+            "note": "هذه معاينة فقط؛ لم يتم حفظ أي بيانات"}
+
+@app.post("/api/students/import/commit")
+def commit_student_import(batch: ImportBatch, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    numbers = [r.university_number.strip() for r in batch.rows]
+    if any(not n for n in numbers):
+        raise HTTPException(status_code=422, detail="يوجد رقم جامعي فارغ")
+    if len(numbers) != len(set(numbers)):
+        raise HTTPException(status_code=409, detail="يوجد رقم جامعي مكرر داخل ملف الاستيراد")
+    existing = set(db.scalars(select(Student.university_number).where(Student.university_number.in_(numbers))).all())
+    if existing:
+        raise HTTPException(status_code=409, detail={"message": "بعض الأرقام الجامعية مسجلة مسبقًا", "numbers": sorted(existing)[:50]})
+    departments = {d.code: d for d in db.scalars(select(Department).where(Department.is_active.is_(True))).all()}
+    prepared = []
+    for index, row in enumerate(batch.rows, start=1):
+        number, name = row.university_number.strip(), row.full_name.strip()
+        if not name:
+            raise HTTPException(status_code=422, detail=f"اسم الطالب فارغ في السطر {index}")
+        code = row.department_code.strip().upper() if row.department_code else None
+        if row.academic_stage == "preparatory" and code:
+            raise HTTPException(status_code=422, detail=f"طالب الإعدادي لا يرتبط بقسم في السطر {index}")
+        if row.academic_stage == "department" and (not code or code not in departments):
+            raise HTTPException(status_code=422, detail=f"رمز القسم غير صحيح في السطر {index}: {code or ''}")
+        prepared.append(Student(university_number=number, full_name=name,
+            academic_stage=row.academic_stage,
+            department_id=departments[code].id if code else None,
+            academic_year=row.academic_year.strip(), student_status=row.student_status))
+    try:
+        db.add_all(prepared)
+        db.flush()
+        for student in prepared:
+            audit(db, user, "import", "student", student.id,
+                  new_value=student_dict(student), reason="استيراد جماعي من Excel")
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="فشل الاستيراد بالكامل بسبب تعارض في البيانات؛ لم يتم حفظ أي صف")
+    return {"inserted": len(prepared), "message": "تم اعتماد الاستيراد بالكامل"}
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     return HTMLResponse("""<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
