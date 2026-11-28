@@ -452,6 +452,27 @@ class PreparatoryDistributionEntry(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class PreparatoryDistributionQuota(Base):
+    __tablename__ = "preparatory_distribution_quotas"
+    __table_args__ = (UniqueConstraint("cycle_id", "department_id", name="uq_distribution_cycle_department_quota"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    cycle_id: Mapped[int] = mapped_column(ForeignKey("preparatory_distribution_cycles.id"), index=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), index=True)
+    capacity: Mapped[int] = mapped_column(Integer, default=0)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class DistributionDepartmentCapacity(BaseModel):
+    department_id: int
+    capacity: int = Field(ge=0, le=100000)
+
+
+class DistributionSimulationRequest(BaseModel):
+    capacities: list[DistributionDepartmentCapacity] = Field(min_length=1, max_length=50)
+    score_basis: Literal["percentage", "total_score"] = "percentage"
+
+
 class DistributionScoreLine(BaseModel):
     subject: str = Field(min_length=1, max_length=120)
     score: float = Field(ge=0)
@@ -701,6 +722,137 @@ def export_distribution_rosters(cycle_id: int, department_id: int | None = None,
     return StreamingResponse(output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+
+def _calculate_distribution(db: Session, cycle_id: int, data: DistributionSimulationRequest):
+    import json
+    cycle = db.get(PreparatoryDistributionCycle, cycle_id)
+    if not cycle:
+        raise HTTPException(status_code=404, detail="عملية التوزيع غير موجودة")
+    if cycle.status != "draft":
+        raise HTTPException(status_code=409, detail="لا يمكن محاكاة أو تطبيق مقترح لعملية معتمدة")
+    active_departments = db.scalars(select(Department).where(
+        Department.is_active.is_(True)).order_by(Department.sort_order, Department.name)).all()
+    department_map = {d.id: d for d in active_departments}
+    supplied = {x.department_id: x.capacity for x in data.capacities}
+    if len(supplied) != len(data.capacities):
+        raise HTTPException(status_code=422, detail="لا يمكن تكرار القسم في الطاقة الاستيعابية")
+    if set(supplied) != set(department_map):
+        raise HTTPException(status_code=422, detail="يجب تحديد الطاقة الاستيعابية لكل الأقسام النشطة دون استثناء")
+    rows = db.execute(select(PreparatoryDistributionEntry, Student).join(
+        Student, Student.id == PreparatoryDistributionEntry.student_id).where(
+        PreparatoryDistributionEntry.cycle_id == cycle_id)).all()
+    if not rows:
+        raise HTTPException(status_code=422, detail="أدخل بيانات الطلاب ورغباتهم أولاً")
+    included_ids = {student.id for _entry, student in rows}
+    eligible_students = db.scalars(select(Student).where(
+        Student.academic_stage == "preparatory", Student.student_status == "active")).all()
+    missing_students = [s for s in eligible_students if s.id not in included_ids]
+    ordered = sorted(rows, key=lambda pair: (
+        -((pair[0].total_score / pair[0].max_score) if data.score_basis == "percentage" else pair[0].total_score),
+        -pair[0].total_score, pair[1].university_number))
+    remaining = dict(supplied)
+    proposed = []
+    unassigned = []
+    for entry, student in ordered:
+        preferences = json.loads(entry.preferences_json or "[]")
+        chosen_id = None
+        chosen_rank = None
+        for rank, department_id in enumerate(preferences, 1):
+            if department_id in remaining and remaining[department_id] > 0:
+                chosen_id = department_id
+                chosen_rank = rank
+                remaining[department_id] -= 1
+                break
+        item = {"entry_id": entry.id, "student_id": student.id,
+            "university_number": student.university_number, "full_name": student.full_name,
+            "total_score": entry.total_score, "max_score": entry.max_score,
+            "percentage": round(entry.total_score / entry.max_score * 100, 2),
+            "preferences": preferences, "assigned_department_id": chosen_id,
+            "assigned_department_name": department_map[chosen_id].name if chosen_id else None,
+            "preference_rank": chosen_rank,
+            "reason": (f"تم إسناده للرغبة رقم {chosen_rank}" if chosen_id else
+                "لم تتوفر مقاعد في جميع الرغبات المسجلة")}
+        proposed.append(item)
+        if chosen_id is None:
+            unassigned.append(item)
+    summary = []
+    for department in active_departments:
+        members = [x for x in proposed if x["assigned_department_id"] == department.id]
+        summary.append({"department_id": department.id, "department_name": department.name,
+            "capacity": supplied[department.id], "assigned": len(members),
+            "remaining": remaining[department.id], "students": members})
+    return {"cycle": distribution_cycle_dict(cycle), "score_basis": data.score_basis,
+        "score_basis_label": "النسبة المئوية" if data.score_basis == "percentage" else "المجموع الخام",
+        "total_students": len(proposed), "assigned_students": len(proposed) - len(unassigned),
+        "unassigned_students": len(unassigned), "missing_students": len(missing_students),
+        "missing_student_numbers": [s.university_number for s in missing_students[:100]],
+        "departments": summary, "unassigned": unassigned, "items": proposed}
+
+
+@router.post("/preparatory-distribution/cycles/{cycle_id}/simulate")
+def simulate_preparatory_distribution(cycle_id: int, data: DistributionSimulationRequest,
+                                      db: Session = Depends(get_db), user: User = Depends(registrar)):
+    result = _calculate_distribution(db, cycle_id, data)
+    result["simulation_only"] = True
+    result["notice"] = "هذه نتيجة مقترحة فقط؛ لم يتم تعديل سجلات الطلاب أو اعتماد القرار."
+    return result
+
+
+@router.post("/preparatory-distribution/cycles/{cycle_id}/apply-simulation")
+def apply_preparatory_distribution(cycle_id: int, data: DistributionSimulationRequest,
+                                   db: Session = Depends(get_db), user: User = Depends(registrar)):
+    result = _calculate_distribution(db, cycle_id, data)
+    if result["unassigned_students"]:
+        raise HTTPException(status_code=422,
+            detail=f"لا يمكن تطبيق المقترح: يوجد {result['unassigned_students']} طالب دون مقعد في الرغبات المتاحة")
+    import json
+    quotas = {q.department_id: q for q in db.scalars(select(PreparatoryDistributionQuota).where(
+        PreparatoryDistributionQuota.cycle_id == cycle_id)).all()}
+    for item in data.capacities:
+        quota = quotas.get(item.department_id)
+        if quota:
+            quota.capacity = item.capacity
+            quota.updated_by = user.id
+        else:
+            db.add(PreparatoryDistributionQuota(cycle_id=cycle_id,
+                department_id=item.department_id, capacity=item.capacity, updated_by=user.id))
+    entries = {e.id: e for e in db.scalars(select(PreparatoryDistributionEntry).where(
+        PreparatoryDistributionEntry.cycle_id == cycle_id)).all()}
+    for item in result["items"]:
+        entry = entries[item["entry_id"]]
+        old = {"assigned_department_id": entry.assigned_department_id}
+        entry.assigned_department_id = item["assigned_department_id"]
+        note = f"مقترح توزيع آلي تمت مراجعته وتطبيقه؛ معيار الترتيب: {result['score_basis_label']}؛ الرغبة رقم {item['preference_rank']}"
+        entry.assignment_notes = (entry.assignment_notes + "\\n" + note) if entry.assignment_notes else note
+        audit(db, user, "apply_distribution_simulation", "preparatory_distribution_entry",
+            entry.id, old, {"assigned_department_id": item["assigned_department_id"],
+            "score_basis": data.score_basis, "preference_rank": item["preference_rank"]},
+            "تطبيق مقترح آلي قابل للمراجعة قبل الاعتماد النهائي")
+    audit(db, user, "apply_distribution_simulation", "preparatory_distribution_cycle",
+        cycle_id, new={"score_basis": data.score_basis,
+        "capacities": {str(x.department_id): x.capacity for x in data.capacities},
+        "assigned_students": result["assigned_students"]},
+        reason="تطبيق مقترح التوزيع؛ لم يتم اعتماد القرار النهائي")
+    db.commit()
+    return {"message": "تم تطبيق المقترح على سجلات المسودة فقط. راجع النتائج ويمكنك تعديل أي طالب قبل الاعتماد.",
+        "cycle_id": cycle_id, "assigned_students": result["assigned_students"],
+        "capacities_saved": len(data.capacities), "final_approval_required": True}
+
+
+@router.get("/preparatory-distribution/cycles/{cycle_id}/capacities")
+def get_preparatory_distribution_capacities(cycle_id: int, db: Session = Depends(get_db),
+                                             user: User = Depends(current_user)):
+    cycle = db.get(PreparatoryDistributionCycle, cycle_id)
+    if not cycle:
+        raise HTTPException(status_code=404, detail="عملية التوزيع غير موجودة")
+    saved = {q.department_id: q.capacity for q in db.scalars(select(
+        PreparatoryDistributionQuota).where(PreparatoryDistributionQuota.cycle_id == cycle_id)).all()}
+    departments = db.scalars(select(Department).where(Department.is_active.is_(True)).order_by(
+        Department.sort_order, Department.name)).all()
+    return [{"department_id": d.id, "department_name": d.name,
+        "capacity": saved.get(d.id, 0)} for d in departments]
 
 
 @router.post("/preparatory-distribution/cycles/{cycle_id}/approve")
