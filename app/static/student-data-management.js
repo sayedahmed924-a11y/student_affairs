@@ -38,10 +38,10 @@
           <div class="field" style="grid-column:1/-1"><label>سبب التعديل (إلزامي)</label><input name="reason" required minlength="5" placeholder="مثال: بناءً على طلب الطالب والمستند المرفق"></div>
           <div class="field" style="grid-column:1/-1"><label>مرجع المستند المؤيد</label><input name="source_reference" placeholder="رقم الطلب أو القرار أو اسم المستند"></div>
         </div>
-        <div class="actions"><button>معاينة واعتماد التعديلات</button><button type="button" class="secondary" id="sdmHistory">سجل التعديلات</button><button type="button" class="secondary" id="sdmFinance">الحركات المالية</button><button type="button" class="danger admin-only" id="sdmArchive">أرشفة الملف</button></div>
+        <div class="actions"><button>معاينة واعتماد التعديلات</button><button type="button" class="secondary" id="sdmAcademic">السجل الأكاديمي</button><button type="button" class="secondary" id="sdmHistory">سجل التعديلات</button><button type="button" class="secondary" id="sdmFinance">الحركات المالية</button><button type="button" class="danger admin-only" id="sdmArchive">أرشفة الملف</button></div>
       </form>
       <div id="sdmDiff" class="card" hidden></div>
-      <div id="sdmHistoryPanel" class="card" hidden></div>
+      <div id="sdmAcademicPanel" class="card" hidden></div><div id="sdmHistoryPanel" class="card" hidden></div>
       <div id="sdmFinancePanel" class="card" hidden></div>
     </div>
     <div class="card">
@@ -118,6 +118,53 @@
       $("sdmCancel").onclick=()=>$("sdmDiff").hidden=true;
     }catch(x){msg(x.message,true);}
   };
+
+  $("sdmAcademic").onclick=async()=>{
+    try{
+      const [events,statement]=await Promise.all([
+        api("/api/students/"+currentStudent.id+"/academic-events"),
+        api("/api/students/"+currentStudent.id+"/academic-statement")
+      ]);
+      const types={enrollment:"قيد",annual_result:"نتيجة سنوية",department_transfer:"توزيع على قسم",semester_registration:"تسجيل فصل",course_result:"نتيجة مادة",warning:"إنذار",excuse:"عذر",suspension:"إيقاف قيد",status_change:"تغيير حالة",graduation:"تخرج",other:"واقعة أخرى"};
+      $("sdmAcademicPanel").innerHTML=`
+        <h2>السجل الأكاديمي الكامل</h2>
+        <p class="muted">تُحفظ الوقائع كسجل تاريخي. تصحيح واقعة سابقة يتم بإضافة واقعة تصحيح جديدة، ولا تُمحى النسخة الأصلية.</p>
+        <div class="card"><h3>ملخص البيان الأكاديمي</h3><p>${escapeHtml(statement.data_quality==="complete"?"البيانات الأساسية مكتملة وفق الوقائع المتاحة":"توجد بيانات تاريخية تحتاج إلى استكمال أو مراجعة")}</p><p>${escapeHtml((statement.missing_data||[]).join("، ")||"لا توجد عناصر استكمال معروفة")}</p><pre style="white-space:pre-wrap;font-family:inherit">${escapeHtml(statement.narrative)}</pre></div>
+        <form id="sdmAcademicForm" class="form-grid">
+          <div class="field"><label>نوع الواقعة</label><select name="event_type">${Object.entries(types).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join("")}</select></div>
+          <div class="field"><label>تاريخ الواقعة</label><input name="event_date" type="date"></div>
+          <div class="field"><label>العام الدراسي</label><input name="academic_year" placeholder="2026-2027"></div>
+          <div class="field"><label>الفصل الدراسي</label><select name="semester"><option value="">غير محدد</option><option>الأول</option><option>الثاني</option><option>الصيفي</option></select></div>
+          <div class="field"><label>عنوان الواقعة / اسم المادة</label><input name="title" required></div>
+          <div class="field"><label>التقدير أو النتيجة</label><input name="result" placeholder="ناجح، راسب، جيد جدًا..."></div>
+          <div class="field"><label>الدرجة</label><input name="grade" type="number" min="0" max="100" step="0.01"></div>
+          <div class="field"><label>الساعات المعتمدة للمادة</label><input name="credit_hours" type="number" min="0" max="100" step="0.5"></div>
+          <div class="field"><label>الساعات المجتازة (تراكمي)</label><input name="earned_hours" type="number" min="0" step="0.5"></div>
+          <div class="field"><label>المعدل التراكمي GPA</label><input name="gpa" type="number" min="0" step="0.01"></div>
+          <div class="field"><label>مستوى الإنذار</label><select name="level"><option value="">—</option><option>أول</option><option>ثانٍ</option><option>نهائي</option></select></div>
+          <div class="field"><label>حالة الاعتماد</label><select name="approval_status"><option value="unverified">غير متحقق</option><option value="pending">قيد الاعتماد</option><option value="approved">معتمد</option><option value="rejected">مرفوض</option></select></div>
+          <div class="field"><label>رقم القرار / المحضر</label><input name="decision_number"></div>
+          <div class="field"><label>تاريخ القرار</label><input name="decision_date" type="date"></div>
+          <div class="field"><label>مرجع المصدر (كشف/قرار)</label><input name="source_reference" required></div>
+          <div class="field"><label>اسم ملف المصدر إن وجد</label><input name="source_file"></div>
+          <div class="field" style="grid-column:1/-1"><label>تفاصيل إضافية</label><textarea name="extra_details" rows="2"></textarea></div>
+          <div class="field" style="grid-column:1/-1"><label>سبب الإضافة أو التصحيح</label><input name="reason" required minlength="5"></div>
+          <div class="field" style="align-self:end"><button>حفظ الواقعة في السجل التاريخي</button></div>
+        </form>
+        <h3>الوقائع المسجلة</h3>
+        <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>العام/الفصل</th><th>النوع</th><th>العنوان</th><th>النتيجة</th><th>الدرجة</th><th>الساعات</th><th>الاعتماد</th><th>المصدر</th></tr></thead><tbody>${events.map(x=>'<tr><td>'+escapeHtml(x.event_date||"—")+'</td><td>'+escapeHtml(x.academic_year)+' / '+escapeHtml(x.semester)+'</td><td>'+escapeHtml(types[x.event_type]||x.event_type)+'</td><td>'+escapeHtml(x.title)+'</td><td>'+escapeHtml(x.details.result??"—")+'</td><td>'+escapeHtml(x.details.grade??"—")+'</td><td>'+escapeHtml(x.details.credit_hours??"—")+'</td><td>'+escapeHtml(x.approval_status)+'</td><td>'+escapeHtml(x.source_reference||x.source_file||"—")+'</td></tr>').join("")||'<tr><td colspan="9">لا توجد وقائع أكاديمية مسجلة</td></tr>'}</tbody></table></div>`;
+      $("sdmAcademicPanel").hidden=false;
+      $("sdmAcademicForm").onsubmit=async e=>{
+        e.preventDefault();const f=e.target, v=Object.fromEntries(new FormData(f));
+        const details={};["result","grade","credit_hours","earned_hours","gpa","level"].forEach(k=>{if(v[k]!=="")details[k]=["grade","credit_hours","earned_hours","gpa"].includes(k)?Number(v[k]):v[k];});
+        if(v.extra_details)details.notes=v.extra_details;
+        const payload={event_type:v.event_type,event_date:v.event_date?new Date(v.event_date+"T12:00:00").toISOString():null,academic_year:v.academic_year,semester:v.semester,title:v.title,details,source_type:"manual",source_reference:v.source_reference,source_file:v.source_file,decision_number:v.decision_number,decision_date:v.decision_date?new Date(v.decision_date+"T12:00:00").toISOString():null,approval_status:v.approval_status,reason:v.reason};
+        try{const r=await api("/api/students/"+currentStudent.id+"/academic-events",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});msg(r.message);$("sdmAcademic").click();}
+        catch(x){msg(x.message,true);}
+      };
+    }catch(x){msg(x.message,true);}
+  };
+
   $("sdmHistory").onclick=async()=>{
     try{
       const rows=await api("/api/students/"+currentStudent.id+"/change-history");
