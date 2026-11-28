@@ -189,12 +189,7 @@
       $("sdmImportCommit").disabled=true;importPreview=null;
     }catch(x){$("sdmImportSummary").textContent=x.message;$("sdmImportSummary").className="message error";}
   };
-  button.addEventListener("click",async()=>{try{await loadDepartments();}catch(e){msg(e.message,true);}});
-  const oldShowView=window.showView;
-  window.showView=function(view){
-    if(typeof oldShowView==="function")oldShowView(view);
-    else{document.querySelectorAll(".view").forEach(x=>x.classList.toggle("active",x.id===view));document.querySelectorAll(".nav button").forEach(x=>x.classList.toggle("active",x.dataset.view===view));}
-    if(view==="studentDataManagement")loadDepartments().catch(e=>msg(e.message,true));
-  };
-  if(window.token) loadDepartments().catch(()=>{});
+  names.studentDataManagement = "إدارة وتحديث البيانات";
+  button.onclick = () => { showView("studentDataManagement"); loadDepartments().catch(e=>msg(e.message,true)); };
+
 })();
