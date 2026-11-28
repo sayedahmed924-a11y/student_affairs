@@ -22,7 +22,8 @@ def upgrade():
         op.create_index("ix_users_department_id", "users", ["department_id"], unique=False)
     foreign_keys = inspector.get_foreign_keys("users")
     if not any(fk.get("constrained_columns") == ["department_id"] for fk in foreign_keys):
-        op.create_foreign_key("fk_users_department_id_departments", "users", "departments", ["department_id"], ["id"])
+        with op.batch_alter_table("users") as batch_op:
+            batch_op.create_foreign_key("fk_users_department_id_departments", "departments", ["department_id"], ["id"])
 
 def downgrade():
     bind = op.get_bind()
